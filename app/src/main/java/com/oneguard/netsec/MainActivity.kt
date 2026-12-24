@@ -55,6 +55,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.refreshBatteryState()
+        viewModel.refreshCellular()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -69,15 +70,18 @@ class MainActivity : ComponentActivity() {
         )
 
         setContent {
-            OneGuardTheme {
+            val config by viewModel.config.collectAsStateWithLifecycle()
+
+            OneGuardTheme(mode = config.themeMode) {
                 var selectedTab by rememberSaveable { mutableIntStateOf(0) }
 
                 val vpnStatus by viewModel.vpnStatus.collectAsStateWithLifecycle()
-                val config by viewModel.config.collectAsStateWithLifecycle()
                 val stats by viewModel.trafficStats.collectAsStateWithLifecycle()
                 val logs by viewModel.trafficLogs.collectAsStateWithLifecycle()
+                val scanHistory by viewModel.scanHistory.collectAsStateWithLifecycle()
                 val wifiReport by viewModel.wifiReport.collectAsStateWithLifecycle()
                 val wifiScanning by viewModel.wifiScanning.collectAsStateWithLifecycle()
+                val cellular by viewModel.cellularSnapshot.collectAsStateWithLifecycle()
                 val lanDevices by viewModel.lanDevices.collectAsStateWithLifecycle()
                 val lanScanning by viewModel.lanScanning.collectAsStateWithLifecycle()
                 val lanProgress by viewModel.lanProgress.collectAsStateWithLifecycle()
@@ -92,10 +96,17 @@ class MainActivity : ComponentActivity() {
                 val tlsLoading by viewModel.tlsLoading.collectAsStateWithLifecycle()
                 val pingReport by viewModel.pingReport.collectAsStateWithLifecycle()
                 val pingRunning by viewModel.pingRunning.collectAsStateWithLifecycle()
+                val tracerouteReport by viewModel.tracerouteReport.collectAsStateWithLifecycle()
+                val tracerouteRunning by viewModel.tracerouteRunning.collectAsStateWithLifecycle()
                 val dnsReport by viewModel.dnsCompareReport.collectAsStateWithLifecycle()
                 val dnsLoading by viewModel.dnsCompareLoading.collectAsStateWithLifecycle()
+                val multiSpeedReport by viewModel.multiSpeedReport.collectAsStateWithLifecycle()
+                val downloadReport by viewModel.downloadReport.collectAsStateWithLifecycle()
+                val proxyReport by viewModel.proxyTestReport.collectAsStateWithLifecycle()
+                val proxyTesting by viewModel.proxyTesting.collectAsStateWithLifecycle()
                 val ipReport by viewModel.publicIpReport.collectAsStateWithLifecycle()
                 val headerReport by viewModel.headerReport.collectAsStateWithLifecycle()
+                val whoisReport by viewModel.whoisReport.collectAsStateWithLifecycle()
                 val ipHeaderLoading by viewModel.ipHeaderLoading.collectAsStateWithLifecycle()
 
                 val vpnConsentLauncher = rememberLauncherForActivityResult(
@@ -118,6 +129,7 @@ class MainActivity : ComponentActivity() {
                     ActivityResultContracts.RequestMultiplePermissions()
                 ) {
                     viewModel.runWifiAudit(triggerScan = true)
+                    viewModel.refreshCellular()
                 }
 
                 fun startShieldWithPermissions() {
@@ -159,11 +171,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 ) { innerPadding ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(innerPadding)
-                    ) {
+                    Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
                         when (selectedTab) {
                             0 -> DashboardScreen(
                                 securityScore = viewModel.computeOverallSecurityScore(),
@@ -171,12 +179,19 @@ class MainActivity : ComponentActivity() {
                                 config = config,
                                 stats = stats,
                                 wifiReport = wifiReport,
+                                cellular = cellular,
                                 lanDevices = lanDevices,
                                 onToggleVpn = {
                                     if (vpnStatus.running) GuardVpnService.stop(this@MainActivity)
                                     else startShieldWithPermissions()
                                 },
                                 onSelectMode = { mode -> viewModel.setVpnMode(mode) },
+                                onToggleTheme = { viewModel.toggleTheme() },
+                                onToggleAlerts = { viewModel.setAlertsEnabled(it) },
+                                onRefreshCellular = { viewModel.refreshCellular() },
+                                onOpenMobileNetworkSettings = { openSettingsSafe(Settings.ACTION_DATA_ROAMING_SETTINGS) },
+                                onOpenAirplaneSettings = { openSettingsSafe(Settings.ACTION_AIRPLANE_MODE_SETTINGS) },
+                                onOpenWifiCallingSettings = { openSettingsSafe("android.settings.WIFI_CALLING_SETTINGS") },
                                 onRequestBatteryOptimization = { requestIgnoreBatteryOptimization() },
                                 onOpenAppSettings = { openAppDetails() },
                                 onNavigateTab = { selectedTab = it }
@@ -185,6 +200,7 @@ class MainActivity : ComponentActivity() {
                             1 -> WifiAuditScreen(
                                 report = wifiReport,
                                 scanning = wifiScanning,
+                                history = scanHistory,
                                 onRunAudit = { viewModel.runWifiAudit(triggerScan = true) },
                                 onRequestLocation = {
                                     val perms = buildList {
@@ -205,11 +221,10 @@ class MainActivity : ComponentActivity() {
                                 progress = lanProgress,
                                 portScanningIp = portScanningIp,
                                 customPortResult = customPortResult,
+                                history = scanHistory,
                                 onScanLan = { viewModel.scanLan() },
                                 onScanPorts = { ip, isCustom -> viewModel.scanPortsForDevice(ip, isCustom) },
-                                onSaveDeviceMeta = { ip, label, trusted ->
-                                    viewModel.updateDeviceTrustAndLabel(ip, label, trusted)
-                                }
+                                onSaveDeviceMeta = { ip, label, trusted -> viewModel.updateDeviceTrustAndLabel(ip, label, trusted) }
                             )
 
                             3 -> FirewallScreen(
@@ -224,14 +239,20 @@ class MainActivity : ComponentActivity() {
                                 onSwitchModeAndStart = { mode -> switchModeAndStart(mode) },
                                 onSelectResolver = { viewModel.setDnsResolver(it) },
                                 onToggleDoh = { viewModel.setDohEnabled(it) },
+                                onToggleAutoUpdate = { viewModel.setAutoUpdateBlocklist(it) },
+                                onToggleAggressiveAdBlock = { viewModel.setAggressiveAdBlock(it) },
+                                onToggleBlockSvcb = { viewModel.setBlockHttpsSvcb(it) },
                                 onToggleCategory = { viewModel.toggleCategory(it) },
                                 onAddBlockDomain = { viewModel.addBlockDomain(it) },
                                 onRemoveBlockDomain = { viewModel.removeBlockDomain(it) },
                                 onAddAllowDomain = { viewModel.addAllowDomain(it) },
                                 onRemoveAllowDomain = { viewModel.removeAllowDomain(it) },
+                                onTestDomain = { viewModel.testDomainRule(it) },
                                 onUpdateCommunityList = { viewModel.updateCommunityBlocklist() },
+                                onExportBackupJson = { shareText(viewModel.exportBackupJson(), "application/json", "OneGuard Rules Backup") },
+                                onImportBackupJson = { viewModel.importBackupJson(it) },
                                 onClearLogs = { viewModel.clearTrafficLogs() },
-                                onShareCsv = { shareLogsCsv(viewModel.exportLogsCsv()) }
+                                onShareCsv = { shareText(viewModel.exportLogsCsv(), "text/csv", "OneGuard Traffic Log") }
                             )
 
                             4 -> DiagnosticsScreen(
@@ -239,16 +260,29 @@ class MainActivity : ComponentActivity() {
                                 tlsLoading = tlsLoading,
                                 pingReport = pingReport,
                                 pingRunning = pingRunning,
+                                tracerouteReport = tracerouteReport,
+                                tracerouteRunning = tracerouteRunning,
                                 dnsCompareReport = dnsReport,
                                 dnsCompareLoading = dnsLoading,
+                                multiSpeedReport = multiSpeedReport,
+                                downloadReport = downloadReport,
+                                proxyReport = proxyReport,
+                                proxyTesting = proxyTesting,
                                 publicIpReport = ipReport,
                                 headerReport = headerReport,
+                                whoisReport = whoisReport,
                                 ipHeaderLoading = ipHeaderLoading,
                                 onInspectTls = { host, port -> viewModel.inspectTls(host, port) },
                                 onRunPing = { host -> viewModel.runPing(host) },
+                                onRunTraceroute = { host -> viewModel.runTraceroute(host) },
                                 onCompareDns = { domain -> viewModel.compareDns(domain) },
+                                onRunMultiSpeed = { streams -> viewModel.runMultiStreamSpeedTest(streams) },
+                                onDownloadMultiStream = { url, streams -> viewModel.downloadFileMultiStream(url, streams) },
+                                onTestProxy = { proto, h, p, u, pw -> viewModel.testResidentialProxy(proto, h, p, u, pw) },
+                                onCheckCurrentExit = { viewModel.checkCurrentExitResidential() },
                                 onCheckPublicIp = { viewModel.checkPublicIp() },
-                                onAuditHeaders = { url -> viewModel.auditHeaders(url) }
+                                onAuditHeaders = { url -> viewModel.auditHeaders(url) },
+                                onLookupWhois = { domain -> viewModel.lookupWhois(domain) }
                             )
                         }
                     }
@@ -257,12 +291,21 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun openSettingsSafe(action: String) {
+        try {
+            startActivity(Intent(action))
+        } catch (_: Exception) {
+            try { startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS)) } catch (_: Exception) {}
+        }
+    }
+
     private fun requestIgnoreBatteryOptimization() {
         try {
-            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                data = Uri.parse("package:$packageName")
-            }
-            startActivity(intent)
+            startActivity(
+                Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                    data = Uri.parse("package:$packageName")
+                }
+            )
         } catch (_: Exception) {
             openAppDetails()
         }
@@ -270,19 +313,20 @@ class MainActivity : ComponentActivity() {
 
     private fun openAppDetails() {
         try {
-            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                data = Uri.parse("package:$packageName")
-            }
-            startActivity(intent)
+            startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.parse("package:$packageName")
+                }
+            )
         } catch (_: Exception) {}
     }
 
-    private fun shareLogsCsv(csv: String) {
+    private fun shareText(content: String, mimeType: String, title: String) {
         val intent = Intent(Intent.ACTION_SEND).apply {
-            type = "text/csv"
-            putExtra(Intent.EXTRA_SUBJECT, "OneGuard Traffic Log")
-            putExtra(Intent.EXTRA_TEXT, csv)
+            type = mimeType
+            putExtra(Intent.EXTRA_SUBJECT, title)
+            putExtra(Intent.EXTRA_TEXT, content)
         }
-        startActivity(Intent.createChooser(intent, "Export Traffic Log"))
+        startActivity(Intent.createChooser(intent, title))
     }
 }

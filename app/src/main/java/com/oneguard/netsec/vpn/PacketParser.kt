@@ -78,25 +78,92 @@ object PacketParser {
         )
     }
 
-    fun parseIpv6DestinationInfo(buffer: ByteArray, length: Int): Triple<Int, String, TransportInfo?>? {
+    data class Ipv6Packet(
+        val nextHeader: Int,
+        val payloadLength: Int,
+        val srcIp: ByteArray,
+        val dstIp: ByteArray,
+        val dstIpStr: String,
+        val payloadOffset: Int
+    )
+
+    fun parseIpv6(buffer: ByteArray, length: Int): Ipv6Packet? {
         if (length < 40) return null
         val version = (buffer[0].toInt() and 0xF0) ushr 4
         if (version != 6) return null
+        val payloadLen = ((buffer[4].toInt() and 0xFF) shl 8) or (buffer[5].toInt() and 0xFF)
         val nextHeader = buffer[6].toInt() and 0xFF
-        val dstIp = buildString {
+        val srcIp = buffer.copyOfRange(8, 24)
+        val dstIp = buffer.copyOfRange(24, 40)
+        val dstIpStr = buildString {
             for (i in 0 until 8) {
-                val word = ((buffer[24 + i * 2].toInt() and 0xFF) shl 8) or
-                    (buffer[24 + i * 2 + 1].toInt() and 0xFF)
+                val word = ((dstIp[i * 2].toInt() and 0xFF) shl 8) or (dstIp[i * 2 + 1].toInt() and 0xFF)
                 if (i > 0) append(':')
                 append(word.toString(16))
             }
         }
-        val transport = when (nextHeader) {
-            PROTO_TCP -> parseTcp(buffer, 40, length - 40)
-            PROTO_UDP -> parseUdp(buffer, 40, length - 40)
+        val effectivePayloadLen = payloadLen.coerceAtMost(length - 40)
+        return Ipv6Packet(nextHeader, effectivePayloadLen, srcIp, dstIp, dstIpStr, 40)
+    }
+
+    /**
+     * Wraps a DNS response payload in a valid IPv6 + UDP packet with pseudo-header checksum.
+     */
+    fun buildIpv6UdpResponse(
+        srcIp: ByteArray,
+        dstIp: ByteArray,
+        srcPort: Int,
+        dstPort: Int,
+        payload: ByteArray
+    ): ByteArray {
+        val udpLen = 8 + payload.size
+        val pkt = ByteArray(40 + udpLen)
+
+        // IPv6 header
+        pkt[0] = 0x60.toByte() // version 6
+        pkt[4] = ((udpLen ushr 8) and 0xFF).toByte()
+        pkt[5] = (udpLen and 0xFF).toByte()
+        pkt[6] = PROTO_UDP.toByte()
+        pkt[7] = 64.toByte() // Hop Limit
+        System.arraycopy(srcIp, 0, pkt, 8, 16)
+        System.arraycopy(dstIp, 0, pkt, 24, 16)
+
+        // UDP header
+        pkt[40] = ((srcPort ushr 8) and 0xFF).toByte()
+        pkt[41] = (srcPort and 0xFF).toByte()
+        pkt[42] = ((dstPort ushr 8) and 0xFF).toByte()
+        pkt[43] = (dstPort and 0xFF).toByte()
+        pkt[44] = ((udpLen ushr 8) and 0xFF).toByte()
+        pkt[45] = (udpLen and 0xFF).toByte()
+        pkt[46] = 0x00; pkt[47] = 0x00
+        System.arraycopy(payload, 0, pkt, 48, payload.size)
+
+        // Compute mandatory IPv6 UDP checksum via pseudo-header
+        val pseudo = ByteArray(40 + udpLen)
+        System.arraycopy(srcIp, 0, pseudo, 0, 16)
+        System.arraycopy(dstIp, 0, pseudo, 16, 16)
+        pseudo[32] = ((udpLen ushr 24) and 0xFF).toByte()
+        pseudo[33] = ((udpLen ushr 16) and 0xFF).toByte()
+        pseudo[34] = ((udpLen ushr 8) and 0xFF).toByte()
+        pseudo[35] = (udpLen and 0xFF).toByte()
+        pseudo[39] = PROTO_UDP.toByte()
+        System.arraycopy(pkt, 40, pseudo, 40, udpLen)
+
+        var csum = NetUtils.internetChecksum(pseudo, 0, pseudo.size)
+        if (csum == 0) csum = 0xFFFF
+        pkt[46] = ((csum ushr 8) and 0xFF).toByte()
+        pkt[47] = (csum and 0xFF).toByte()
+        return pkt
+    }
+
+    fun parseIpv6DestinationInfo(buffer: ByteArray, length: Int): Triple<Int, String, TransportInfo?>? {
+        val v6 = parseIpv6(buffer, length) ?: return null
+        val transport = when (v6.nextHeader) {
+            PROTO_TCP -> parseTcp(buffer, 40, v6.payloadLength)
+            PROTO_UDP -> parseUdp(buffer, 40, v6.payloadLength)
             else -> null
         }
-        return Triple(nextHeader, dstIp, transport)
+        return Triple(v6.nextHeader, v6.dstIpStr, transport)
     }
 
     fun parseUdp(buffer: ByteArray, offset: Int, length: Int): TransportInfo? {

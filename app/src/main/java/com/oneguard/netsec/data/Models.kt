@@ -2,6 +2,11 @@ package com.oneguard.netsec.data
 
 import android.graphics.drawable.Drawable
 
+enum class ThemeMode(val label: String) {
+    DARK("AMOLED Dark"),
+    LIGHT("Frost Light")
+}
+
 enum class VpnMode(val label: String, val subtitle: String) {
     DNS_SHIELD(
         "DNS Shield",
@@ -44,6 +49,22 @@ enum class DnsResolver(
         "https://dns.adguard-dns.com/dns-query",
         "https://dns.adguard-dns.com/dns-query",
         "Ads + Trackers"
+    ),
+    MULLVAD(
+        "mullvad",
+        "Mullvad AdBlock",
+        "194.242.2.4",
+        "https://base.dns.mullvad.net/dns-query",
+        "https://base.dns.mullvad.net/dns-query",
+        "Zero-Log + Ads"
+    ),
+    CONTROLD(
+        "controld",
+        "Control D Malware",
+        "76.76.2.1",
+        "https://freedns.controld.com/p1",
+        "https://freedns.controld.com/p1",
+        "No-Log + Malware"
     ),
     CLOUDFLARE(
         "cf",
@@ -103,6 +124,16 @@ data class TrafficLogEntry(
     val detail: String = ""
 )
 
+data class TrafficStats(
+    val totalQueries: Long = 0,
+    val blockedCount: Long = 0,
+    val firewallBlockedPackets: Long = 0,
+    val allowedCount: Long = 0,
+    val cumulativeQueries: Long = 0,
+    val cumulativeBlocked: Long = 0,
+    val topBlockedDomains: List<Pair<String, Long>> = emptyList()
+)
+
 enum class RiskLevel {
     SAFE,
     INFO,
@@ -122,6 +153,7 @@ data class NearbyAp(
     val bssid: String,
     val rssi: Int,
     val frequencyMhz: Int,
+    val channel: Int = 0,
     val securityLabel: String,
     val level: RiskLevel,
     val isCurrent: Boolean = false,
@@ -182,6 +214,16 @@ data class LanDevice(
     val customLabel: String = ""
 )
 
+data class ScanHistoryEntry(
+    val id: Long,
+    val timestampMs: Long,
+    val kind: String, // "WIFI" or "LAN"
+    val target: String,
+    val summary: String,
+    val scoreOrCount: Int,
+    val flagged: Boolean
+)
+
 data class InstalledAppInfo(
     val packageName: String,
     val appName: String,
@@ -235,6 +277,44 @@ data class PingReport(
     val avgMs: Double = 0.0,
     val maxMs: Double = 0.0,
     val jitterMs: Double = 0.0
+)
+
+data class TracerouteHop(
+    val hop: Int,
+    val ip: String,
+    val rttMs: Double?,
+    val reachedTarget: Boolean = false
+)
+
+data class TracerouteReport(
+    val host: String,
+    val hops: List<TracerouteHop> = emptyList(),
+    val completed: Boolean = false,
+    val error: String = ""
+)
+
+data class SpeedTestReport(
+    val running: Boolean = false,
+    val success: Boolean = false,
+    val downloadMbps: Double = 0.0,
+    val latencyMs: Double = 0.0,
+    val bytesDownloaded: Long = 0L,
+    val durationMs: Long = 0L,
+    val serverLabel: String = "Cloudflare Edge",
+    val progress: Float = 0f,
+    val error: String = ""
+)
+
+data class WhoisReport(
+    val query: String,
+    val success: Boolean,
+    val registrar: String = "",
+    val status: List<String> = emptyList(),
+    val created: String = "",
+    val updated: String = "",
+    val expires: String = "",
+    val nameservers: List<String> = emptyList(),
+    val error: String = ""
 )
 
 data class DnsCompareEntry(

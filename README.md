@@ -1,27 +1,25 @@
 # OneGuard — Network Security Suite for OnePlus 11 (ColorOS)
 
-Native Android (Kotlin + Jetpack Compose, non-root) network security app tailored for the **OnePlus 11 running ColorOS**.
+Native Android (Kotlin + Jetpack Compose, non-root) network security & diagnostics app tailored for the **OnePlus 11 running ColorOS**.
 
-## Features
-- **Shield Dashboard**: Live security score gauge, one-tap local VPN toggle, mode selector (`DNS Shield` / `App Firewall`), live counters, and a **ColorOS Keep-Alive** battery optimization helper.
-- **Local VPN Engine & Encrypted DoH**:
-  - **DNS Shield mode**: Intercepts only the virtual DNS IP (`10.111.222.2/32`) so regular HTTPS/gaming traffic stays native; blocks malware/ads/trackers/telemetry locally (`0.0.0.0`/`NXDOMAIN`) and forwards allowed queries over direct-IP **RFC 8484 DNS-over-HTTPS** with `protect()`ed sockets and UDP fallback.
-  - **App Firewall mode**: Blackholes selected blocked apps and extracts **TLS ClientHello SNI hostnames** in the live traffic log.
-- **Wi-Fi Auditor**: Encryption check (WPA3/WPA2/WEP/Open), Wi-Fi standard/band/speed, **Evil Twin / rogue AP detection** via saved BSSID & security fingerprints, **DNS hijack probe** (System DNS vs. Cloudflare DoH), HTTP proxy & ColorOS Private DNS checks, gateway RTT/jitter, and nearby AP scanner.
-- **LAN & Port Scanner**: Concurrent subnet discovery (ICMP + TCP probes + UPnP/SSDP multicast), newly seen `UNKNOWN` device alerts with trust/rename controls, and a 24-port TCP risk scanner with banners and remediation tips.
-- **Firewall, DNS Blocker & Traffic Monitor**: Per-app blocking (user/system/blocked filters), upstream resolver picker (Cloudflare Security, Quad9, AdGuard, Cloudflare, Google), optional StevenBlack community hosts sync, custom allow/block rules, and live traffic log with CSV share export.
-- **Diagnostics Toolkit**: SSL/TLS certificate inspector (`A+`–`F` grade), live ICMP/TCP ping & jitter sparkline, multi-resolver DNS compare, public IP/ISP/ASN & DNS leak check, and HTTP security header auditor.
+## What's New in v1.1.0
+- **Autonomous Multi-Feed AdBlock Engine**: Merges **AdAway + StevenBlack + HaGeZi Multi-Light** (auto-synced every 24h), adds ColorOS/HeyTap & India mobile ad/telemetry domains, **Aggressive Heuristic** subdomain blocking with a safe banking/UPI allowlist, **HTTPS/SVCB anti-bypass** blocking, and a live domain rule tester.
+- **IPv6 DNS Shield Routing**: Intercepts and filters both IPv4 (`10.111.222.2`) and IPv6 (`fd00:111:222::2`) DNS queries so dual-stack Wi-Fi and 5G networks cannot bypass OneGuard.
+- **Wi-Fi Channel Spectrum Inspector**: Live 2.4 GHz / 5 GHz bell-curve channel graph showing nearby APs, overlap, rogue AP highlights, and least-crowded channel recommendations.
+- **High-Throughput Multi-Stream Speed Test & Downloader**: Parallel **1–8 HTTPS stream** speed tester (aggregate Mbps, peak Mbps, latency, per-stream bars) plus an HTTP `Range` parallel file downloader with single-stream fallback.
+- **Cellular Signal Monitor & Optimizer**: Real 5G NR / 4G LTE signal strength (`dBm`, bars, `RSRQ`, `SINR`, `EARFCN`/`NR-ARFCN`) plus ColorOS shortcuts (*5G/4G Network Mode*, *Airplane Mode Reset*, *Wi-Fi Calling*). *(Note: Android/ColorOS modem firmware locks physical RF transmit power, so no app can directly boost or lower radio TX power.)*
+- **Residential Exit / Proxy Tester**: Verifies whether your current exit IP or your own **self-hosted/custom SOCKS5 or HTTP residential proxy** belongs to a residential ISP vs. datacenter ASN. *(OneGuard never bundles hidden or untrusted free proxies.)*
+- **ColorOS Quick Settings Tile & Real-Time Alerts**: 1-tap notification-shade toggle (`GuardTileService`), deduplicated notifications for Evil Twin / DNS hijack / weak Wi-Fi / unknown LAN devices, and automatic Wi-Fi re-audit on network switch.
+- **UI Polish, Themes, History & Backup**: Live **AMOLED Dark / Frost Light** toggle, allowed-vs-blocked ratio bar, top-blocked domains chart, persistent cumulative counters, saved Wi-Fi/LAN scan history, **Traceroute**, **RDAP/WHOIS lookup**, and JSON **Backup & Restore** of rules/apps.
+- **Smaller Release APK**: R8 code & resource shrinking enabled (`versionCode 2`, `v1.1.0`).
 
 ## Download & Install
-1. Open the **Releases** page of this repository on your OnePlus 11 and download `OneGuard-v1.0.0-debug.apk`.
-2. Tap the APK to install (enable *Install unknown apps* for your browser/file manager if prompted).
-3. Inside **OneGuard**, tap **Allow Unrestricted** on the Dashboard's ColorOS card (or *Settings → Apps → App management → OneGuard → Battery usage → Allow background activity*), and optionally lock OneGuard in Recents so ColorOS doesn't kill the VPN service.
-4. Grant **Location** on the **Wi-Fi** tab to enable SSID, BSSID, and Evil Twin nearby-AP scanning.
+1. Open the **[Releases](https://github.com/Donaldjani/OneGuard/releases)** page on your OnePlus 11 and download `OneGuard-v1.1.0-release.apk` (recommended — smaller & faster).
+2. Tap the APK to install *(enable **Install unknown apps** when prompted)*. If upgrading from a build signed with a different key, uninstall the previous version first.
+3. Inside **OneGuard**, tap **Allow Unrestricted** on the ColorOS card, lock OneGuard in Recents, and optionally add the **OneGuard** tile to your ColorOS Quick Settings shade.
+4. Grant **Location** on the **Wi-Fi** tab for SSID/BSSID, Evil Twin, channel spectrum, and cellular tower EARFCN/NR-ARFCN inspection.
 
 ## Build from Source
-Requires JDK 17+, Android SDK (`compileSdk 35`, `build-tools 35.0.0`), and Gradle 8.8+.
-
 ```bash
-gradle testDebugUnitTest assembleDebug
+gradle testDebugUnitTest assembleRelease assembleDebug --no-daemon
 ```
-The compiled APK is output to `app/build/outputs/apk/debug/app-debug.apk`.

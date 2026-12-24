@@ -36,11 +36,10 @@ class GuardVpnService : VpnService() {
     private var vpnInterface: ParcelFileDescriptor? = null
     private val running = AtomicBoolean(false)
     private var readerThread: Thread? = null
-    private val dnsWorkers = Executors.newFixedThreadPool(12)
+    private val dnsWorkers = Executors.newFixedThreadPool(14)
     private val writeLock = Any()
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    // Deduplicate rapid repeated firewall packet logs (key -> lastLogMs)
     private val recentFirewallLogs = HashMap<String, Long>()
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -98,10 +97,11 @@ class GuardVpnService : VpnService() {
         val text = when (mode) {
             VpnMode.DNS_SHIELD -> {
                 val enc = if (app.prefs.dohEnabled) "DoH" else "UDP"
-                "DNS Shield active · ${resolver.displayName} ($enc)"
+                val agg = if (app.prefs.aggressiveAdBlock) " · Aggressive" else ""
+                "DNS Shield · ${resolver.displayName} ($enc)$agg"
             }
             VpnMode.APP_FIREWALL -> {
-                "App Firewall active · Blocking $blockedCount app(s)"
+                "App Firewall · Blocking $blockedCount app(s)"
             }
         }
 
@@ -121,6 +121,18 @@ class GuardVpnService : VpnService() {
         val app = application as OneGuardApp
         app.syncBlocklistFromPrefs()
 
+        // Autonomous background blocklist sync when enabled & older than 24h
+        if (app.prefs.autoUpdateBlocklist &&
+            app.blocklistEngine.shouldAutoRefresh(app.prefs.communityUpdatedAt)
+        ) {
+            serviceScope.launch {
+                app.blocklistEngine.refreshCommunityList().onSuccess { count ->
+                    app.prefs.communityUpdatedAt = System.currentTimeMillis()
+                    app.prefs.communityDomainCount = count
+                }
+            }
+        }
+
         val mode = app.prefs.vpnMode
         val resolver = app.prefs.dnsResolver
         val doh = app.prefs.dohEnabled
@@ -135,21 +147,19 @@ class GuardVpnService : VpnService() {
 
             when (mode) {
                 VpnMode.DNS_SHIELD -> {
-                    // Route ONLY our virtual DNS IP into the TUN interface.
-                    // All normal TCP/HTTPS/gaming traffic stays native at full speed with zero breakage.
+                    // Intercept ONLY virtual IPv4 + IPv6 DNS server IPs so regular traffic stays native speed
                     builder.addDnsServer(VPN_DNS_IP)
                     builder.addRoute(VPN_DNS_IP, 32)
-                    builder.allowFamily(OsConstants.AF_INET6)
-                    // Ensure OneGuard itself never routes DoH traffic through the tunnel
+                    builder.addAddress(VPN_CLIENT_IP6, 128)
+                    builder.addDnsServer(VPN_DNS_IP6)
+                    builder.addRoute(VPN_DNS_IP6, 128)
                     try {
                         builder.addDisallowedApplication(packageName)
                     } catch (_: PackageManager.NameNotFoundException) {}
                 }
 
                 VpnMode.APP_FIREWALL -> {
-                    // Blackhole ONLY selected blocked apps into the TUN where we log & drop their traffic.
                     if (blockedPkgs.isEmpty()) {
-                        // Still establish a harmless standby tunnel so the user can toggle apps live
                         builder.addAllowedApplication(packageName)
                     } else {
                         var addedAny = false
@@ -164,9 +174,10 @@ class GuardVpnService : VpnService() {
                         }
                     }
                     builder.addRoute("0.0.0.0", 0)
-                    builder.addAddress("fd00:111:222::1", 128)
+                    builder.addAddress(VPN_CLIENT_IP6, 128)
                     builder.addRoute("::", 0)
                     builder.addDnsServer(VPN_DNS_IP)
+                    builder.addDnsServer(VPN_DNS_IP6)
                 }
             }
 
@@ -196,7 +207,6 @@ class GuardVpnService : VpnService() {
                 lastError = null
             )
 
-            // Update foreground notification text on reload
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
             nm.notify(NOTIF_ID, buildNotification())
 
@@ -241,41 +251,74 @@ class GuardVpnService : VpnService() {
     }
 
     private fun handleDnsShieldPacket(packet: ByteArray, length: Int, output: FileOutputStream) {
-        val ip = PacketParser.parseIpv4(packet, length) ?: return
-        if (ip.protocol != PacketParser.PROTO_UDP) return
-        val udp = PacketParser.parseUdp(packet, ip.payloadOffset, ip.payloadLength) ?: return
+        val ipv4 = PacketParser.parseIpv4(packet, length)
+        if (ipv4 != null) {
+            if (ipv4.protocol != PacketParser.PROTO_UDP) return
+            val udp = PacketParser.parseUdp(packet, ipv4.payloadOffset, ipv4.payloadLength) ?: return
+            if (udp.dstPort != 53) return
+            val dnsBytes = packet.copyOfRange(udp.payloadOffset, udp.payloadOffset + udp.payloadLength)
+            processDnsQuery(dnsBytes, output) { respDns ->
+                PacketParser.buildIpv4UdpResponse(
+                    srcIp = ipv4.dstIp,
+                    dstIp = ipv4.srcIp,
+                    srcPort = udp.dstPort,
+                    dstPort = udp.srcPort,
+                    payload = respDns
+                )
+            }
+            return
+        }
+
+        // Handle IPv6 DNS queries so IPv6-capable networks (Jio/Airtel 5G & dual-stack Wi-Fi) never bypass OneGuard!
+        val ipv6 = PacketParser.parseIpv6(packet, length) ?: return
+        if (ipv6.nextHeader != PacketParser.PROTO_UDP) return
+        val udp = PacketParser.parseUdp(packet, ipv6.payloadOffset, ipv6.payloadLength) ?: return
         if (udp.dstPort != 53) return
-
         val dnsBytes = packet.copyOfRange(udp.payloadOffset, udp.payloadOffset + udp.payloadLength)
-        val query = PacketParser.parseDnsQuery(dnsBytes, 0, dnsBytes.size) ?: return
-
-        val app = application as OneGuardApp
-        val decision = app.blocklistEngine.evaluate(query.domain)
-
-        if (decision.blocked) {
-            val respDns = PacketParser.buildBlockedDnsPayload(dnsBytes, query)
-            val respPkt = PacketParser.buildIpv4UdpResponse(
-                srcIp = ip.dstIp,
-                dstIp = ip.srcIp,
+        processDnsQuery(dnsBytes, output) { respDns ->
+            PacketParser.buildIpv6UdpResponse(
+                srcIp = ipv6.dstIp,
+                dstIp = ipv6.srcIp,
                 srcPort = udp.dstPort,
                 dstPort = udp.srcPort,
                 payload = respDns
             )
-            writeTun(output, respPkt)
+        }
+    }
+
+    private fun processDnsQuery(
+        dnsBytes: ByteArray,
+        output: FileOutputStream,
+        wrapResponse: (ByteArray) -> ByteArray
+    ) {
+        val query = PacketParser.parseDnsQuery(dnsBytes, 0, dnsBytes.size) ?: return
+        val app = application as OneGuardApp
+        val decision = app.blocklistEngine.evaluate(query.domain)
+
+        // Block HTTPS/SVCB (types 64/65) on blocked OR aggressive mode to prevent ECH/bypass leaks
+        val blockSvcb = app.prefs.blockHttpsSvcbBypass &&
+            (query.qType == 64 || query.qType == 65) &&
+            (decision.blocked || app.prefs.aggressiveAdBlock)
+
+        if (decision.blocked || blockSvcb) {
+            val respDns = PacketParser.buildBlockedDnsPayload(dnsBytes, query)
+            writeTun(output, wrapResponse(respDns))
+            val reason = if (!decision.blocked && blockSvcb) {
+                "Anti-bypass (HTTPS/SVCB blocked)"
+            } else decision.reason
             app.trafficLogStore.record(
                 type = TrafficType.DNS,
                 target = query.domain,
                 queryTypeOrProto = query.qTypeLabel(),
                 blocked = true,
-                reason = decision.reason,
-                source = decision.source,
+                reason = reason,
+                source = if (decision.blocked) decision.source else RuleSource.BUILTIN_ADS,
                 latencyMs = 0,
                 detail = "Sinkholed locally"
             )
             return
         }
 
-        // Allowed: forward asynchronously so the TUN reader never stalls
         val resolver = app.prefs.dnsResolver
         val useDoh = app.prefs.dohEnabled
         dnsWorkers.execute {
@@ -289,21 +332,14 @@ class GuardVpnService : VpnService() {
             )
             val upstreamBytes = result.responseBytes
             if (upstreamBytes != null && running.get()) {
-                val respPkt = PacketParser.buildIpv4UdpResponse(
-                    srcIp = ip.dstIp,
-                    dstIp = ip.srcIp,
-                    srcPort = udp.dstPort,
-                    dstPort = udp.srcPort,
-                    payload = upstreamBytes
-                )
-                writeTun(output, respPkt)
+                writeTun(output, wrapResponse(upstreamBytes))
             }
             app.trafficLogStore.record(
                 type = TrafficType.DNS,
                 target = query.domain,
                 queryTypeOrProto = query.qTypeLabel(),
                 blocked = false,
-                reason = if (upstreamBytes != null) "${resolver.displayName}" else (result.error ?: "Failed"),
+                reason = if (upstreamBytes != null) resolver.displayName else (result.error ?: "Failed"),
                 source = decision.source,
                 latencyMs = result.latencyMs,
                 detail = result.transport
@@ -370,7 +406,6 @@ class GuardVpnService : VpnService() {
             return
         }
 
-        // IPv6 blocked attempt logging
         val ipv6 = PacketParser.parseIpv6DestinationInfo(packet, length) ?: return
         val protoName = when (ipv6.first) {
             PacketParser.PROTO_TCP -> "TCP6"
@@ -456,6 +491,8 @@ class GuardVpnService : VpnService() {
         private const val NOTIF_ID = 1001
         private const val VPN_CLIENT_IP = "10.111.222.1"
         private const val VPN_DNS_IP = "10.111.222.2"
+        private const val VPN_CLIENT_IP6 = "fd00:111:222::1"
+        private const val VPN_DNS_IP6 = "fd00:111:222::2"
 
         private val _status = MutableStateFlow(VpnRuntimeStatus())
         val status: StateFlow<VpnRuntimeStatus> = _status.asStateFlow()

@@ -58,4 +58,24 @@ class BlocklistEngineTest {
         assertFalse(engine.evaluate("doubleclick.net").blocked)
         assertTrue(engine.evaluate("coinhive.com").blocked)
     }
+
+    @Test
+    fun aggressiveHeuristicBlocksRotatingAdSubdomainsButProtectsEssentials() {
+        val engine = BlocklistEngine(context = null)
+        engine.syncConfig(emptySet(), emptySet(), BlockCategory.entries.toSet(), aggressiveAdBlock = true)
+
+        assertTrue(engine.evaluate("ads2.randomshoppingapp.in").blocked)
+        assertTrue(engine.evaluate("telemetry.shadygame.net").blocked)
+        assertFalse(engine.evaluate("paytm.com").blocked)
+        assertFalse(engine.evaluate("analytics.googleapis.com").blocked)
+    }
+
+    @Test
+    fun parsesHostsAndAdblockRuleFormats() {
+        val engine = BlocklistEngine(context = null)
+        assertEquals("ads.example.com", engine.parseHostsOrDomainLine("0.0.0.0 ads.example.com # comment"))
+        assertEquals("track.foo.bar", engine.parseHostsOrDomainLine("||track.foo.bar^"))
+        assertEquals("pixel.site.net", engine.parseHostsOrDomainLine("pixel.site.net"))
+        assertEquals(null, engine.parseHostsOrDomainLine("0.0.0.0 localhost"))
+    }
 }

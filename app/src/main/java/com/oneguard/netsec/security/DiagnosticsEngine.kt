@@ -14,7 +14,11 @@ import com.oneguard.netsec.data.PingSample
 import com.oneguard.netsec.data.PublicIpReport
 import com.oneguard.netsec.data.RiskLevel
 import com.oneguard.netsec.data.SecurityFinding
+import com.oneguard.netsec.data.SpeedTestReport
 import com.oneguard.netsec.data.TlsInspectionReport
+import com.oneguard.netsec.data.TracerouteHop
+import com.oneguard.netsec.data.TracerouteReport
+import com.oneguard.netsec.data.WhoisReport
 import com.oneguard.netsec.util.NetUtils
 import com.oneguard.netsec.vpn.DoHClient
 import kotlinx.coroutines.Dispatchers
@@ -505,6 +509,220 @@ class DiagnosticsEngine(private val context: Context) {
             HeaderAuditReport(target, error = e.message ?: "Request failed")
         } finally {
             if (conn is HttpsURLConnection || conn != null) conn.disconnect()
+        }
+    }
+
+    /**
+     * Non-root hop-by-hop traceroute using /system/bin/ping with incrementing TTL.
+     */
+    suspend fun runTraceroute(
+        rawHost: String,
+        maxHops: Int = 14,
+        onUpdate: (TracerouteReport) -> Unit
+    ): TracerouteReport = withContext(Dispatchers.IO) {
+        val host = NetUtils.normalizeDomain(rawHost)
+        val targetIp = try {
+            InetAddress.getByName(host).hostAddress
+        } catch (e: Exception) {
+            return@withContext TracerouteReport(host, error = "Cannot resolve host: ${e.message}")
+        }
+        val hops = mutableListOf<TracerouteHop>()
+        val ipRegex = Regex("from\\s+([0-9.]+)")
+        val rttRegex = Regex("time=([0-9.]+)\\s*ms")
+
+        for (ttl in 1..maxHops) {
+            val start = System.nanoTime()
+            var hopIp = "*"
+            var rtt: Double? = null
+            var reached = false
+            try {
+                val proc = ProcessBuilder("/system/bin/ping", "-c", "1", "-t", "$ttl", "-W", "2", host)
+                    .redirectErrorStream(true)
+                    .start()
+                val out = BufferedReader(InputStreamReader(proc.inputStream)).readText()
+                val exit = proc.waitFor()
+                val elapsed = (System.nanoTime() - start) / 1_000_000.0
+                val ipMatch = ipRegex.find(out)
+                if (ipMatch != null) {
+                    hopIp = ipMatch.groupValues[1]
+                    rtt = rttRegex.find(out)?.groupValues?.get(1)?.toDoubleOrNull() ?: elapsed
+                    if (exit == 0 || hopIp == targetIp) {
+                        reached = true
+                    }
+                }
+            } catch (_: Exception) {
+                hopIp = "*"
+            }
+            hops.add(TracerouteHop(ttl, hopIp, rtt, reached))
+            onUpdate(TracerouteReport(host, hops.toList(), completed = reached || ttl == maxHops))
+            if (reached) break
+        }
+        TracerouteReport(host, hops.toList(), completed = true)
+    }
+
+    /**
+     * Lightweight real HTTPS download throughput & latency test via Cloudflare Edge.
+     */
+    suspend fun runSpeedTest(
+        bytesTarget: Int = 5_000_000,
+        onUpdate: (SpeedTestReport) -> Unit
+    ): SpeedTestReport = withContext(Dispatchers.IO) {
+        onUpdate(SpeedTestReport(running = true, progress = 0.05f))
+        // 1. Measure latency
+        val latStart = System.nanoTime()
+        var latencyMs = 0.0
+        try {
+            Socket().use { s -> s.connect(InetSocketAddress("1.1.1.1", 443), 3000) }
+            latencyMs = (System.nanoTime() - latStart) / 1_000_000.0
+        } catch (_: Exception) {}
+
+        var conn: HttpURLConnection? = null
+        try {
+            val url = URL("https://speed.cloudflare.com/__down?bytes=$bytesTarget")
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 5000
+                readTimeout = 10000
+                setRequestProperty("User-Agent", "OneGuard-SpeedTest/1.1")
+            }
+            if (conn.responseCode !in 200..299) {
+                val fail = SpeedTestReport(running = false, success = false, latencyMs = latencyMs, error = "HTTP ${conn.responseCode}")
+                onUpdate(fail)
+                return@withContext fail
+            }
+
+            val buf = ByteArray(16384)
+            var total = 0L
+            val startNs = System.nanoTime()
+            var lastEmit = 0L
+            conn.inputStream.use { stream ->
+                while (true) {
+                    val read = stream.read(buf)
+                    if (read <= 0) break
+                    total += read
+                    val now = System.nanoTime()
+                    if (now - lastEmit > 150_000_000L) {
+                        val elapsedSec = ((now - startNs) / 1_000_000_000.0).coerceAtLeast(0.05)
+                        val mbps = (total * 8.0) / (elapsedSec * 1_000_000.0)
+                        onUpdate(
+                            SpeedTestReport(
+                                running = true,
+                                downloadMbps = mbps,
+                                latencyMs = latencyMs,
+                                bytesDownloaded = total,
+                                durationMs = (now - startNs) / 1_000_000L,
+                                progress = (total.toFloat() / bytesTarget).coerceIn(0.05f, 0.99f)
+                            )
+                        )
+                        lastEmit = now
+                    }
+                }
+            }
+            val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+            val finalMbps = (total * 8.0) / ((elapsedMs / 1000.0) * 1_000_000.0)
+            val done = SpeedTestReport(
+                running = false,
+                success = true,
+                downloadMbps = finalMbps,
+                latencyMs = latencyMs,
+                bytesDownloaded = total,
+                durationMs = elapsedMs,
+                progress = 1f
+            )
+            onUpdate(done)
+            done
+        } catch (e: Exception) {
+            val fail = SpeedTestReport(running = false, success = false, latencyMs = latencyMs, error = e.message ?: "Speed test failed")
+            onUpdate(fail)
+            fail
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    /**
+     * Domain WHOIS lookup via standardized RDAP HTTPS JSON API (no raw port-43 socket issues).
+     */
+    suspend fun lookupWhoisRdap(rawDomain: String): WhoisReport = withContext(Dispatchers.IO) {
+        val domain = NetUtils.normalizeDomain(rawDomain)
+        if (domain.isBlank() || !domain.contains('.')) {
+            return@withContext WhoisReport(rawDomain, false, error = "Enter a valid domain (e.g. oneplus.com)")
+        }
+        var conn: HttpURLConnection? = null
+        try {
+            val url = URL("https://rdap.org/domain/$domain")
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 6000
+                readTimeout = 6000
+                setRequestProperty("Accept", "application/rdap+json, application/json")
+                setRequestProperty("User-Agent", "OneGuard/1.1")
+            }
+            if (conn.responseCode !in 200..299) {
+                return@withContext WhoisReport(domain, false, error = "RDAP returned HTTP ${conn.responseCode}")
+            }
+            val obj = JSONObject(conn.inputStream.bufferedReader().readText())
+
+            var registrar = ""
+            obj.optJSONArray("entities")?.let { ents ->
+                for (i in 0 until ents.length()) {
+                    val e = ents.optJSONObject(i) ?: continue
+                    val roles = e.optJSONArray("roles")
+                    val isReg = roles != null && (0 until roles.length()).any { roles.optString(it) == "registrar" }
+                    if (isReg) {
+                        val vcard = e.optJSONArray("vcardArray")?.optJSONArray(1)
+                        if (vcard != null) {
+                            for (j in 0 until vcard.length()) {
+                                val row = vcard.optJSONArray(j)
+                                if (row?.optString(0) == "fn") {
+                                    registrar = row.optString(3)
+                                    break
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            var created = ""
+            var updated = ""
+            var expires = ""
+            obj.optJSONArray("events")?.let { evts ->
+                for (i in 0 until evts.length()) {
+                    val ev = evts.optJSONObject(i) ?: continue
+                    val date = ev.optString("eventDate").take(10)
+                    when (ev.optString("eventAction")) {
+                        "registration" -> created = date
+                        "last changed" -> updated = date
+                        "expiration" -> expires = date
+                    }
+                }
+            }
+
+            val statuses = mutableListOf<String>()
+            obj.optJSONArray("status")?.let { st ->
+                for (i in 0 until st.length()) statuses.add(st.optString(i))
+            }
+
+            val nameservers = mutableListOf<String>()
+            obj.optJSONArray("nameservers")?.let { ns ->
+                for (i in 0 until ns.length()) {
+                    ns.optJSONObject(i)?.optString("ldhName")?.takeIf { it.isNotBlank() }?.let { nameservers.add(it) }
+                }
+            }
+
+            WhoisReport(
+                query = domain,
+                success = true,
+                registrar = registrar.ifBlank { "Unknown" },
+                status = statuses.take(5),
+                created = created,
+                updated = updated,
+                expires = expires,
+                nameservers = nameservers.take(6)
+            )
+        } catch (e: Exception) {
+            WhoisReport(domain, false, error = e.message ?: "RDAP lookup failed")
+        } finally {
+            conn?.disconnect()
         }
     }
 }

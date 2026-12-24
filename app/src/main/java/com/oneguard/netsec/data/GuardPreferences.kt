@@ -11,6 +11,30 @@ class GuardPreferences(context: Context) {
     private val prefs: SharedPreferences =
         context.getSharedPreferences("oneguard_prefs", Context.MODE_PRIVATE)
 
+    var themeMode: ThemeMode
+        get() = try {
+            ThemeMode.valueOf(prefs.getString(KEY_THEME_MODE, ThemeMode.DARK.name)!!)
+        } catch (_: Exception) {
+            ThemeMode.DARK
+        }
+        set(value) = prefs.edit().putString(KEY_THEME_MODE, value.name).apply()
+
+    var alertsEnabled: Boolean
+        get() = prefs.getBoolean(KEY_ALERTS_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_ALERTS_ENABLED, value).apply()
+
+    var autoUpdateBlocklist: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_UPDATE_LIST, true)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_UPDATE_LIST, value).apply()
+
+    var aggressiveAdBlock: Boolean
+        get() = prefs.getBoolean(KEY_AGGRESSIVE_ADBLOCK, false)
+        set(value) = prefs.edit().putBoolean(KEY_AGGRESSIVE_ADBLOCK, value).apply()
+
+    var blockHttpsSvcbBypass: Boolean
+        get() = prefs.getBoolean(KEY_BLOCK_HTTPS_SVCB, true)
+        set(value) = prefs.edit().putBoolean(KEY_BLOCK_HTTPS_SVCB, value).apply()
+
     var vpnMode: VpnMode
         get() = try {
             VpnMode.valueOf(prefs.getString(KEY_VPN_MODE, VpnMode.DNS_SHIELD.name)!!)
@@ -46,13 +70,19 @@ class GuardPreferences(context: Context) {
     var customBlockDomains: Set<String>
         get() = (prefs.getStringSet(KEY_CUSTOM_BLOCK, emptySet()) ?: emptySet()).toSet()
         set(value) = prefs.edit()
-            .putStringSet(KEY_CUSTOM_BLOCK, value.map { NetUtils.normalizeDomain(it) }.filter { it.isNotEmpty() }.toSet())
+            .putStringSet(
+                KEY_CUSTOM_BLOCK,
+                value.map { NetUtils.normalizeDomain(it) }.filter { it.isNotEmpty() }.toSet()
+            )
             .apply()
 
     var customAllowDomains: Set<String>
         get() = (prefs.getStringSet(KEY_CUSTOM_ALLOW, emptySet()) ?: emptySet()).toSet()
         set(value) = prefs.edit()
-            .putStringSet(KEY_CUSTOM_ALLOW, value.map { NetUtils.normalizeDomain(it) }.filter { it.isNotEmpty() }.toSet())
+            .putStringSet(
+                KEY_CUSTOM_ALLOW,
+                value.map { NetUtils.normalizeDomain(it) }.filter { it.isNotEmpty() }.toSet()
+            )
             .apply()
 
     var blockedPackages: Set<String>
@@ -66,6 +96,14 @@ class GuardPreferences(context: Context) {
     var communityDomainCount: Int
         get() = prefs.getInt(KEY_COMMUNITY_COUNT, 0)
         set(value) = prefs.edit().putInt(KEY_COMMUNITY_COUNT, value).apply()
+
+    var cumulativeQueries: Long
+        get() = prefs.getLong(KEY_CUMULATIVE_QUERIES, 0L)
+        set(value) = prefs.edit().putLong(KEY_CUMULATIVE_QUERIES, value).apply()
+
+    var cumulativeBlocked: Long
+        get() = prefs.getLong(KEY_CUMULATIVE_BLOCKED, 0L)
+        set(value) = prefs.edit().putLong(KEY_CUMULATIVE_BLOCKED, value).apply()
 
     fun addCustomBlock(domain: String) {
         val norm = NetUtils.normalizeDomain(domain)
@@ -97,7 +135,77 @@ class GuardPreferences(context: Context) {
         }
     }
 
-    // Known Wi-Fi SSID -> set of trusted BSSIDs & security types for Evil Twin detection
+    fun exportBackupJson(): String {
+        val root = JSONObject()
+        root.put("version", 2)
+        root.put("vpnMode", vpnMode.name)
+        root.put("dnsResolver", dnsResolver.id)
+        root.put("dohEnabled", dohEnabled)
+        root.put("alertsEnabled", alertsEnabled)
+        root.put("autoUpdateBlocklist", autoUpdateBlocklist)
+        root.put("aggressiveAdBlock", aggressiveAdBlock)
+        root.put("blockHttpsSvcbBypass", blockHttpsSvcbBypass)
+        root.put("categories", JSONArray(blockCategories.map { it.name }))
+        root.put("customBlock", JSONArray(customBlockDomains.sorted()))
+        root.put("customAllow", JSONArray(customAllowDomains.sorted()))
+        root.put("blockedPackages", JSONArray(blockedPackages.sorted()))
+        return root.toString(2)
+    }
+
+    fun importBackupJson(rawJson: String): Result<String> {
+        return try {
+            val obj = JSONObject(rawJson.trim())
+            obj.optString("vpnMode").takeIf { it.isNotBlank() }?.let {
+                try { vpnMode = VpnMode.valueOf(it) } catch (_: Exception) {}
+            }
+            obj.optString("dnsResolver").takeIf { it.isNotBlank() }?.let {
+                dnsResolver = DnsResolver.fromId(it)
+            }
+            if (obj.has("dohEnabled")) dohEnabled = obj.optBoolean("dohEnabled", dohEnabled)
+            if (obj.has("alertsEnabled")) alertsEnabled = obj.optBoolean("alertsEnabled", alertsEnabled)
+            if (obj.has("autoUpdateBlocklist")) autoUpdateBlocklist = obj.optBoolean("autoUpdateBlocklist", autoUpdateBlocklist)
+            if (obj.has("aggressiveAdBlock")) aggressiveAdBlock = obj.optBoolean("aggressiveAdBlock", aggressiveAdBlock)
+            if (obj.has("blockHttpsSvcbBypass")) blockHttpsSvcbBypass = obj.optBoolean("blockHttpsSvcbBypass", blockHttpsSvcbBypass)
+
+            obj.optJSONArray("categories")?.let { arr ->
+                val cats = mutableSetOf<BlockCategory>()
+                for (i in 0 until arr.length()) {
+                    try { cats.add(BlockCategory.valueOf(arr.getString(i))) } catch (_: Exception) {}
+                }
+                if (cats.isNotEmpty()) blockCategories = cats
+            }
+
+            fun readSet(key: String): Set<String>? {
+                val arr = obj.optJSONArray(key) ?: return null
+                val out = mutableSetOf<String>()
+                for (i in 0 until arr.length()) {
+                    val v = arr.optString(i).trim()
+                    if (v.isNotEmpty()) out.add(v)
+                }
+                return out
+            }
+
+            val blk = readSet("customBlock")
+            val alw = readSet("customAllow")
+            val apps = readSet("blockedPackages")
+            if (blk != null) customBlockDomains = blk
+            if (alw != null) customAllowDomains = alw
+            if (apps != null) blockedPackages = apps
+
+            Result.success(
+                "Restored ${blk?.size ?: 0} block rules, ${alw?.size ?: 0} allow rules, ${apps?.size ?: 0} blocked apps."
+            )
+        } catch (e: Exception) {
+            Result.failure(IllegalArgumentException("Invalid backup JSON: ${e.message}"))
+        }
+    }
+
+    fun getScanHistoryJson(): String = prefs.getString(KEY_SCAN_HISTORY, "[]") ?: "[]"
+
+    fun setScanHistoryJson(json: String) {
+        prefs.edit().putString(KEY_SCAN_HISTORY, json).apply()
+    }
+
     fun getKnownWifiFingerprints(): Map<String, Pair<Set<String>, String>> {
         val raw = prefs.getString(KEY_WIFI_FINGERPRINTS, null) ?: return emptyMap()
         return try {
@@ -136,7 +244,6 @@ class GuardPreferences(context: Context) {
         prefs.edit().putString(KEY_WIFI_FINGERPRINTS, root.toString()).apply()
     }
 
-    // Known LAN devices (keyed by IP) for unknown-device flagging & custom labels
     data class SavedLanDevice(val label: String, val trusted: Boolean, val firstSeenMs: Long)
 
     fun getSavedLanDevices(): Map<String, SavedLanDevice> {
@@ -194,6 +301,11 @@ class GuardPreferences(context: Context) {
     }
 
     companion object {
+        private const val KEY_THEME_MODE = "theme_mode"
+        private const val KEY_ALERTS_ENABLED = "alerts_enabled"
+        private const val KEY_AUTO_UPDATE_LIST = "auto_update_blocklist"
+        private const val KEY_AGGRESSIVE_ADBLOCK = "aggressive_adblock"
+        private const val KEY_BLOCK_HTTPS_SVCB = "block_https_svcb"
         private const val KEY_VPN_MODE = "vpn_mode"
         private const val KEY_DNS_RESOLVER = "dns_resolver"
         private const val KEY_DOH_ENABLED = "doh_enabled"
@@ -205,5 +317,8 @@ class GuardPreferences(context: Context) {
         private const val KEY_LAN_DEVICES = "lan_devices"
         private const val KEY_COMMUNITY_UPDATED = "community_updated_at"
         private const val KEY_COMMUNITY_COUNT = "community_domain_count"
+        private const val KEY_CUMULATIVE_QUERIES = "cumulative_queries"
+        private const val KEY_CUMULATIVE_BLOCKED = "cumulative_blocked"
+        private const val KEY_SCAN_HISTORY = "scan_history_json"
     }
 }

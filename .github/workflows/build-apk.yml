@@ -17,7 +17,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '17'
@@ -39,25 +39,30 @@ jobs:
         with:
           gradle-version: '8.8'
 
-      - name: Run unit tests & build debug APK
-        run: gradle testDebugUnitTest assembleDebug --no-daemon
+      - name: Run unit tests & build release APK (R8 shrunk) + debug APK
+        run: gradle testDebugUnitTest assembleRelease assembleDebug --no-daemon
 
-      - name: Copy versioned APK
+      - name: Package versioned APKs
         run: |
           TAG="${GITHUB_REF_NAME:-main}"
+          cp app/build/outputs/apk/release/app-release.apk "OneGuard-${TAG}-release.apk"
           cp app/build/outputs/apk/debug/app-debug.apk "OneGuard-${TAG}-debug.apk"
-          echo "APK_NAME=OneGuard-${TAG}-debug.apk" >> "$GITHUB_ENV"
+          echo "REL_APK=OneGuard-${TAG}-release.apk" >> "$GITHUB_ENV"
+          echo "DBG_APK=OneGuard-${TAG}-debug.apk" >> "$GITHUB_ENV"
+          ls -lh "OneGuard-${TAG}-release.apk" "OneGuard-${TAG}-debug.apk"
 
-      - name: Upload APK artifact
+      - name: Upload APK artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: OneGuard-debug-apk
-          path: ${{ env.APK_NAME }}
+          name: OneGuard-apks
+          path: |
+            ${{ env.REL_APK }}
+            ${{ env.DBG_APK }}
 
-      - name: Attach APK to GitHub Release (on tag push)
+      - name: Publish GitHub Release with shrunk release & debug APKs
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release upload "${GITHUB_REF_NAME}" "${APK_NAME}" --clobber || \
-          gh release create "${GITHUB_REF_NAME}" "${APK_NAME}" --title "OneGuard ${GITHUB_REF_NAME} (OnePlus 11 / ColorOS)" --generate-notes
+          gh release upload "${GITHUB_REF_NAME}" "${REL_APK}" "${DBG_APK}" --clobber || \
+          gh release create "${GITHUB_REF_NAME}" "${REL_APK}" "${DBG_APK}" --title "OneGuard ${GITHUB_REF_NAME} (OnePlus 11 / ColorOS)" --generate-notes

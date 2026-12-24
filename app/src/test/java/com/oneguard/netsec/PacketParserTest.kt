@@ -136,4 +136,22 @@ class PacketParserTest {
         val capped = NetUtils.subnetHostIps("10.0.5.12", 16)
         assertEquals(254, capped.size)
     }
+
+    @Test
+    fun ipv6UdpResponseParsesAndSetsNonZeroChecksum() {
+        val dns = buildDnsQueryBytes("example.com", PacketParser.DNS_TYPE_AAAA, 0x55AA)
+        val src = ByteArray(16).apply { this[0] = 0xFD.toByte(); this[15] = 2 }
+        val dst = ByteArray(16).apply { this[0] = 0xFD.toByte(); this[15] = 1 }
+        val pkt = PacketParser.buildIpv6UdpResponse(src, dst, 53, 53000, dns)
+
+        val parsed = PacketParser.parseIpv6(pkt, pkt.size)
+        assertNotNull(parsed)
+        assertEquals(PacketParser.PROTO_UDP, parsed!!.nextHeader)
+        val udp = PacketParser.parseUdp(pkt, parsed.payloadOffset, parsed.payloadLength)
+        assertNotNull(udp)
+        assertEquals(53, udp!!.srcPort)
+        assertEquals(53000, udp.dstPort)
+        val csum = ((pkt[46].toInt() and 0xFF) shl 8) or (pkt[47].toInt() and 0xFF)
+        assertTrue("IPv6 UDP checksum must be non-zero", csum != 0)
+    }
 }

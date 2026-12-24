@@ -139,21 +139,22 @@ class WifiAuditor(
 
             // Build nearby AP list & detect Evil Twin clones
             val knownFingerprints = prefs.getKnownWifiFingerprints()
-            val scanBySsid = rawResults
-                .filter { it.SSID.isNotBlank() }
-                .groupBy { it.SSID }
+            val scanWithSsid = rawResults.map { it to readScanSsid(it) }
+            val scanBySsid = scanWithSsid
+                .filter { it.second.isNotBlank() }
+                .groupBy({ it.second }, { it.first })
 
-            val nearbyAps = rawResults
-                .filter { it.SSID.isNotBlank() || it.BSSID == bssid }
-                .sortedByDescending { it.level }
-                .take(25)
-                .map { sr ->
+            val nearbyAps = scanWithSsid
+                .filter { (sr, apSsid) -> apSsid.isNotBlank() || sr.BSSID == bssid }
+                .sortedByDescending { it.first.level }
+                .take(30)
+                .map { (sr, apSsid) ->
                     val (apSec, apLevel) = parseCapabilitiesSecurity(sr.capabilities)
                     val isCurrent = sr.BSSID.equals(bssid, ignoreCase = true)
                     var twin = false
                     var twinReason = ""
 
-                    val siblings = scanBySsid[sr.SSID].orEmpty()
+                    val siblings = scanBySsid[apSsid].orEmpty()
                     if (siblings.size > 1) {
                         val secLevels = siblings.map { parseCapabilitiesSecurity(it.capabilities).second }.toSet()
                         if (RiskLevel.CRITICAL in secLevels &&
@@ -164,7 +165,7 @@ class WifiAuditor(
                         }
                     }
 
-                    val known = knownFingerprints[sr.SSID]
+                    val known = knownFingerprints[apSsid]
                     if (known != null && sr.BSSID.isNotBlank() &&
                         known.second.isNotBlank() &&
                         isDowngradedSecurity(known.second, apSec)
@@ -174,10 +175,11 @@ class WifiAuditor(
                     }
 
                     NearbyAp(
-                        ssid = sr.SSID.ifBlank { "<Hidden>" },
+                        ssid = apSsid.ifBlank { "<Hidden>" },
                         bssid = sr.BSSID ?: "",
                         rssi = sr.level,
                         frequencyMhz = sr.frequency,
+                        channel = frequencyToChannel(sr.frequency),
                         securityLabel = apSec,
                         level = apLevel,
                         isCurrent = isCurrent,
@@ -541,6 +543,54 @@ class WifiAuditor(
             }
         } catch (e: Exception) {
             false to "DNS probe inconclusive: ${e.message ?: "offline"}"
+        }
+    }
+
+    private fun readScanSsid(sr: ScanResult): String {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            sr.wifiSsid?.toString()?.trim('"') ?: ""
+        } else {
+            @Suppress("DEPRECATION")
+            sr.SSID ?: ""
+        }
+    }
+
+    companion object {
+        fun frequencyToChannel(freqMhz: Int): Int = when {
+            freqMhz == 2484 -> 14
+            freqMhz in 2412..2472 -> (freqMhz - 2407) / 5
+            freqMhz in 5170..5825 -> (freqMhz - 5000) / 5
+            freqMhz in 5955..7115 -> (freqMhz - 5950) / 5
+            else -> 0
+        }
+
+        fun recommendBest24GhzChannel(aps: List<NearbyAp>): Int {
+            val candidates = listOf(1, 6, 11)
+            return candidates.minByOrNull { ch ->
+                aps.filter { it.frequencyMhz in 2400..2500 && it.channel > 0 }
+                    .sumOf { ap ->
+                        val dist = kotlin.math.abs(ap.channel - ch)
+                        if (dist <= 4) {
+                            val weight = (5 - dist)
+                            val power = (ap.rssi + 100).coerceAtLeast(1)
+                            weight * power
+                        } else 0
+                    }
+            } ?: 1
+        }
+
+        fun recommendBest5GhzChannel(aps: List<NearbyAp>): Int {
+            val candidates = listOf(36, 40, 44, 48, 149, 153, 157, 161)
+            return candidates.minByOrNull { ch ->
+                aps.filter { it.frequencyMhz in 4900..5925 && it.channel > 0 }
+                    .sumOf { ap ->
+                        val dist = kotlin.math.abs(ap.channel - ch)
+                        if (dist <= 4) {
+                            val power = (ap.rssi + 100).coerceAtLeast(1)
+                            power
+                        } else 0
+                    }
+            } ?: 36
         }
     }
 }

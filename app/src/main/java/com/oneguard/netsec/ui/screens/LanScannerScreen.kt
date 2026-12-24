@@ -56,11 +56,13 @@ import androidx.compose.ui.unit.sp
 import com.oneguard.netsec.data.LanDevice
 import com.oneguard.netsec.data.OpenPortResult
 import com.oneguard.netsec.data.RiskLevel
+import com.oneguard.netsec.data.ScanHistoryEntry
 import com.oneguard.netsec.ui.components.GlassCard
 import com.oneguard.netsec.ui.components.RiskBadge
 import com.oneguard.netsec.ui.components.SectionHeader
 import com.oneguard.netsec.ui.components.riskColor
 import com.oneguard.netsec.ui.theme.GuardColors
+import com.oneguard.netsec.util.NetUtils
 
 @Composable
 fun LanScannerScreen(
@@ -70,12 +72,14 @@ fun LanScannerScreen(
     progress: Float,
     portScanningIp: String?,
     customPortResult: LanDevice?,
+    history: List<ScanHistoryEntry>,
     onScanLan: () -> Unit,
     onScanPorts: (String, Boolean) -> Unit,
     onSaveDeviceMeta: (String, String, Boolean) -> Unit
 ) {
     var editingDevice by remember { mutableStateOf<LanDevice?>(null) }
     var customIpInput by remember { mutableStateOf("") }
+    val lanHistory = remember(history) { history.filter { it.kind == "LAN" }.take(5) }
 
     LazyColumn(
         modifier = Modifier
@@ -252,6 +256,25 @@ fun LanScannerScreen(
                 onScanPorts = { onScanPorts(device.ip, false) },
                 onEdit = { editingDevice = device }
             )
+        }
+
+        if (lanHistory.isNotEmpty()) {
+            item { SectionHeader(title = "Saved LAN Scan History") }
+            items(lanHistory, key = { it.id }) { h ->
+                GlassCard(borderColor = if (h.flagged) GuardColors.Warning.copy(alpha = 0.5f) else GuardColors.Border) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(h.target, color = GuardColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text("${NetUtils.formatDateTime(h.timestampMs)} · ${h.summary}", color = GuardColors.TextMuted, fontSize = 11.sp)
+                        }
+                        RiskBadge("${h.scoreOrCount} dev", if (h.flagged) RiskLevel.WARNING else RiskLevel.SAFE)
+                    }
+                }
+            }
         }
 
         item { Spacer(Modifier.height(12.dp)) }

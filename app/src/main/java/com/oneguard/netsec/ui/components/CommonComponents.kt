@@ -463,3 +463,196 @@ fun KeyValueRow(label: String, value: String, valueColor: Color = GuardColors.Te
         )
     }
 }
+
+@Composable
+fun BlockedRatioBar(
+    allowed: Long,
+    blocked: Long,
+    modifier: Modifier = Modifier
+) {
+    val total = (allowed + blocked).coerceAtLeast(1L)
+    val blockedFrac = blocked.toFloat() / total.toFloat()
+    val allowedFrac = (1f - blockedFrac).coerceAtLeast(0f)
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "Allowed: $allowed",
+                color = GuardColors.Safe,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = "Blocked: $blocked (${"%.0f".format(blockedFrac * 100f)}%)",
+                color = GuardColors.Critical,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(9.dp)
+                .clip(RoundedCornerShape(5.dp))
+                .background(GuardColors.Border)
+        ) {
+            if (allowed + blocked == 0L) {
+                Box(modifier = Modifier.fillMaxSize().background(GuardColors.Border))
+            } else {
+                if (allowedFrac > 0f) {
+                    Box(modifier = Modifier.weight(allowedFrac.coerceAtLeast(0.01f)).height(9.dp).background(GuardColors.Safe))
+                }
+                if (blockedFrac > 0f) {
+                    Box(modifier = Modifier.weight(blockedFrac.coerceAtLeast(0.01f)).height(9.dp).background(GuardColors.Critical))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun TopBlockedBarChart(
+    items: List<Pair<String, Long>>,
+    modifier: Modifier = Modifier
+) {
+    if (items.isEmpty()) {
+        Text(
+            text = "No blocked domains logged yet.",
+            color = GuardColors.TextMuted,
+            fontSize = 12.sp
+        )
+        return
+    }
+    val maxCount = items.maxOf { it.second }.coerceAtLeast(1L)
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(7.dp)
+    ) {
+        items.forEach { (domain, count) ->
+            val frac = (count.toFloat() / maxCount.toFloat()).coerceIn(0.05f, 1f)
+            Column {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = domain,
+                        color = GuardColors.TextPrimary,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "$count",
+                        color = GuardColors.Critical,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Spacer(Modifier.height(3.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(GuardColors.Border.copy(alpha = 0.5f))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(frac)
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(GuardColors.Critical)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun WifiChannelSpectrumChart(
+    aps: List<com.oneguard.netsec.data.NearbyAp>,
+    is5Ghz: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val filtered = aps.filter {
+        if (is5Ghz) it.frequencyMhz in 4900..5925 && it.channel > 0
+        else it.frequencyMhz in 2400..2500 && it.channel in 1..14
+    }
+    val minCh = if (is5Ghz) 32f else 0f
+    val maxCh = if (is5Ghz) 169f else 14f
+    val curveHalfWidth = if (is5Ghz) 4f else 2.2f
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(126.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(GuardColors.Background)
+                .padding(horizontal = 8.dp, vertical = 10.dp)
+        ) {
+            if (filtered.isEmpty()) {
+                Text(
+                    text = if (is5Ghz) "No 5 GHz APs in latest scan" else "No 2.4 GHz APs in latest scan",
+                    color = GuardColors.TextMuted,
+                    fontSize = 12.sp,
+                    modifier = Modifier.align(Alignment.Center)
+                )
+            } else {
+                val safeCol = GuardColors.Safe
+                val infoCol = GuardColors.Info
+                val warnCol = GuardColors.Warning
+                val critCol = GuardColors.Critical
+                val gridCol = GuardColors.Border.copy(alpha = 0.45f)
+
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val w = size.width
+                    val h = size.height
+                    for (g in 0..3) {
+                        val y = h * (g / 3f)
+                        drawLine(gridCol, Offset(0f, y), Offset(w, y), strokeWidth = 1f)
+                    }
+                    filtered.forEach { ap ->
+                        val normStrength = ((ap.rssi + 100f) / 70f).coerceIn(0.08f, 0.96f)
+                        val peakY = h * (1f - normStrength)
+                        val cx = ((ap.channel - minCh) / (maxCh - minCh)) * w
+                        val leftX = (((ap.channel - curveHalfWidth) - minCh) / (maxCh - minCh)) * w
+                        val rightX = (((ap.channel + curveHalfWidth) - minCh) / (maxCh - minCh)) * w
+                        val color = when {
+                            ap.isCurrent -> safeCol
+                            ap.suspectedEvilTwin -> critCol
+                            ap.rssi >= -65 -> warnCol
+                            else -> infoCol
+                        }
+                        val curve = Path().apply {
+                            moveTo(leftX, h)
+                            quadraticTo(cx, peakY - (h - peakY) * 0.35f, rightX, h)
+                        }
+                        drawPath(curve, color = color.copy(alpha = if (ap.isCurrent) 0.28f else 0.14f))
+                        drawPath(
+                            curve,
+                            color = color,
+                            style = Stroke(width = if (ap.isCurrent) 3.dp.toPx() else 1.8.dp.toPx())
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            val labels = if (is5Ghz) listOf("36", "52", "100", "149", "165") else listOf("Ch 1", "Ch 3", "Ch 6", "Ch 9", "Ch 11", "Ch 13")
+            labels.forEach { Text(it, color = GuardColors.TextMuted, fontSize = 10.sp) }
+        }
+    }
+}
+

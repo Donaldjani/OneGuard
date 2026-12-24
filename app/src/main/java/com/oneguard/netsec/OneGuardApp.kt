@@ -5,7 +5,9 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import com.oneguard.netsec.data.BlocklistEngine
 import com.oneguard.netsec.data.GuardPreferences
+import com.oneguard.netsec.data.ScanHistoryStore
 import com.oneguard.netsec.data.TrafficLogStore
+import com.oneguard.netsec.security.AlertNotifier
 
 class OneGuardApp : Application() {
 
@@ -18,11 +20,27 @@ class OneGuardApp : Application() {
     lateinit var trafficLogStore: TrafficLogStore
         private set
 
+    lateinit var scanHistoryStore: ScanHistoryStore
+        private set
+
+    lateinit var alertNotifier: AlertNotifier
+        private set
+
     override fun onCreate() {
         super.onCreate()
         prefs = GuardPreferences(this)
         blocklistEngine = BlocklistEngine(this)
-        trafficLogStore = TrafficLogStore(maxEntries = 500)
+        trafficLogStore = TrafficLogStore(
+            maxEntries = 500,
+            initialCumulativeQueries = prefs.cumulativeQueries,
+            initialCumulativeBlocked = prefs.cumulativeBlocked,
+            onPersistTotals = { q, b ->
+                prefs.cumulativeQueries = q
+                prefs.cumulativeBlocked = b
+            }
+        )
+        scanHistoryStore = ScanHistoryStore(prefs)
+        alertNotifier = AlertNotifier(this, prefs)
         syncBlocklistFromPrefs()
         createNotificationChannels()
     }
@@ -48,7 +66,7 @@ class OneGuardApp : Application() {
         val alertChannel = NotificationChannel(
             CHANNEL_ALERTS,
             getString(R.string.alerts_channel_name),
-            NotificationManager.IMPORTANCE_DEFAULT
+            NotificationManager.IMPORTANCE_HIGH
         ).apply {
             description = getString(R.string.alerts_channel_desc)
         }

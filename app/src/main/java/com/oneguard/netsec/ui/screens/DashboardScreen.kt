@@ -2,7 +2,6 @@ package com.oneguard.netsec.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,23 +18,31 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AirplanemodeActive
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.CellTower
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.PowerSettingsNew
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Router
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material.icons.rounded.WifiCalling
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -47,17 +54,23 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.oneguard.netsec.data.LanDevice
 import com.oneguard.netsec.data.RiskLevel
+import com.oneguard.netsec.data.ThemeMode
 import com.oneguard.netsec.data.TrafficStats
 import com.oneguard.netsec.data.VpnMode
 import com.oneguard.netsec.data.VpnRuntimeStatus
 import com.oneguard.netsec.data.WifiAuditReport
+import com.oneguard.netsec.security.CellularSignalSnapshot
 import com.oneguard.netsec.ui.GuardConfigUiState
+import com.oneguard.netsec.ui.components.BlockedRatioBar
 import com.oneguard.netsec.ui.components.FindingRow
 import com.oneguard.netsec.ui.components.GlassCard
+import com.oneguard.netsec.ui.components.KeyValueRow
 import com.oneguard.netsec.ui.components.MetricTile
 import com.oneguard.netsec.ui.components.RiskBadge
 import com.oneguard.netsec.ui.components.ScoreArcGauge
 import com.oneguard.netsec.ui.components.SectionHeader
+import com.oneguard.netsec.ui.components.TopBlockedBarChart
+import com.oneguard.netsec.ui.components.riskColor
 import com.oneguard.netsec.ui.theme.GuardColors
 
 @Composable
@@ -67,9 +80,16 @@ fun DashboardScreen(
     config: GuardConfigUiState,
     stats: TrafficStats,
     wifiReport: WifiAuditReport?,
+    cellular: CellularSignalSnapshot,
     lanDevices: List<LanDevice>,
     onToggleVpn: () -> Unit,
     onSelectMode: (VpnMode) -> Unit,
+    onToggleTheme: () -> Unit,
+    onToggleAlerts: (Boolean) -> Unit,
+    onRefreshCellular: () -> Unit,
+    onOpenMobileNetworkSettings: () -> Unit,
+    onOpenAirplaneSettings: () -> Unit,
+    onOpenWifiCallingSettings: () -> Unit,
     onRequestBatteryOptimization: () -> Unit,
     onOpenAppSettings: () -> Unit,
     onNavigateTab: (Int) -> Unit
@@ -88,30 +108,40 @@ fun DashboardScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Header
+        // Header with Theme & Alert Toggles
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "OneGuard",
+                        text = "OneGuard v1.1",
                         color = GuardColors.TextPrimary,
-                        fontSize = 24.sp,
+                        fontSize = 23.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
                     Text(
-                        text = "OnePlus 11 · ColorOS Network Defense",
+                        text = "OnePlus 11 · ColorOS Defense Suite",
                         color = GuardColors.TextSecondary,
                         fontSize = 12.sp
                     )
                 }
-                RiskBadge(
-                    label = if (vpnStatus.running) "SHIELD ON" else "STANDBY",
-                    level = if (vpnStatus.running) RiskLevel.SAFE else RiskLevel.WARNING
-                )
+                IconButton(onClick = { onToggleAlerts(!config.alertsEnabled) }) {
+                    Icon(
+                        imageVector = if (config.alertsEnabled) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsOff,
+                        contentDescription = "Toggle security alerts",
+                        tint = if (config.alertsEnabled) GuardColors.Safe else GuardColors.TextMuted
+                    )
+                }
+                IconButton(onClick = onToggleTheme) {
+                    Icon(
+                        imageVector = if (config.themeMode == ThemeMode.DARK) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                        contentDescription = "Toggle theme",
+                        tint = GuardColors.Info
+                    )
+                }
             }
         }
 
@@ -140,12 +170,13 @@ fun DashboardScreen(
                             text = if (vpnStatus.running) {
                                 when (vpnStatus.mode) {
                                     VpnMode.DNS_SHIELD ->
-                                        "${vpnStatus.activeResolver.displayName} (${if (config.dohEnabled) "DoH" else "UDP"}) filtering all apps."
+                                        "${vpnStatus.activeResolver.displayName} (${if (config.dohEnabled) "DoH" else "UDP"})" +
+                                            if (config.aggressiveAdBlock) " · Aggressive" else " · IPv4+IPv6"
                                     VpnMode.APP_FIREWALL ->
-                                        "Blocking internet for ${vpnStatus.blockedAppsCount} app(s) with TLS SNI logging."
+                                        "Blocking ${vpnStatus.blockedAppsCount} app(s) with TLS SNI log."
                                 }
                             } else {
-                                "Start local on-device VPN to filter trackers, encrypt DNS, or block apps — no root needed."
+                                "Tap Enable Shield for autonomous DoH ad/tracker blocking or per-app firewall."
                             },
                             color = GuardColors.TextSecondary,
                             fontSize = 12.sp,
@@ -153,11 +184,7 @@ fun DashboardScreen(
                         )
                         if (!vpnStatus.lastError.isNullOrBlank()) {
                             Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = vpnStatus.lastError,
-                                color = GuardColors.Critical,
-                                fontSize = 11.sp
-                            )
+                            Text(vpnStatus.lastError, color = GuardColors.Critical, fontSize = 11.sp)
                         }
                         Spacer(Modifier.height(10.dp))
                         Button(
@@ -187,13 +214,8 @@ fun DashboardScreen(
             }
         }
 
-        // Protection Mode Switcher
+        // Mode Switcher
         item {
-            SectionHeader(
-                title = "Local VPN Mode",
-                subtitle = "Android allows one active tunnel mode at a time"
-            )
-            Spacer(Modifier.height(6.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -214,24 +236,13 @@ fun DashboardScreen(
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = mode.label,
-                                color = GuardColors.TextPrimary,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1
-                            )
+                            Text(mode.label, color = GuardColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                         }
-                        Spacer(Modifier.height(6.dp))
+                        Spacer(Modifier.height(4.dp))
                         Text(
-                            text = if (mode == VpnMode.DNS_SHIELD) {
-                                "All apps · DoH & tracker blocker"
-                            } else {
-                                "${config.blockedPackages.size} apps · Zero-leak blackhole"
-                            },
+                            text = if (mode == VpnMode.DNS_SHIELD) "IPv4+IPv6 DoH & AdBlock" else "${config.blockedPackages.size} apps blackholed",
                             color = GuardColors.TextSecondary,
-                            fontSize = 11.sp,
-                            lineHeight = 14.sp
+                            fontSize = 11.sp
                         )
                     }
                 }
@@ -247,7 +258,7 @@ fun DashboardScreen(
                 MetricTile(
                     label = "DNS Queries",
                     value = "${stats.totalQueries}",
-                    sublabel = "Live session",
+                    sublabel = "Lifetime: ${stats.cumulativeQueries}",
                     icon = Icons.Rounded.Dns,
                     accent = GuardColors.Info,
                     modifier = Modifier.weight(1f),
@@ -256,7 +267,7 @@ fun DashboardScreen(
                 MetricTile(
                     label = "Blocked",
                     value = "${stats.blockedCount}",
-                    sublabel = if (stats.firewallBlockedPackets > 0) "${stats.firewallBlockedPackets} firewall drops" else "Ads / trackers",
+                    sublabel = "Lifetime: ${stats.cumulativeBlocked}",
                     icon = Icons.Rounded.Security,
                     accent = GuardColors.Critical,
                     modifier = Modifier.weight(1f),
@@ -269,11 +280,11 @@ fun DashboardScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 MetricTile(
-                    label = "Blocked Apps",
-                    value = "${config.blockedPackages.size}",
-                    sublabel = "Tap to manage",
+                    label = "Filter Lists",
+                    value = "${config.builtinDomainCount + config.communityDomainCount}",
+                    sublabel = if (config.aggressiveAdBlock) "Aggressive mode" else "Balanced mode",
                     icon = Icons.Rounded.Lock,
-                    accent = GuardColors.Warning,
+                    accent = GuardColors.Safe,
                     modifier = Modifier.weight(1f),
                     onClick = { onNavigateTab(3) }
                 )
@@ -289,11 +300,122 @@ fun DashboardScreen(
             }
         }
 
-        // Wi-Fi Quick Snapshot
+        // Traffic Chart & Top Blocked Domains
+        item {
+            GlassCard {
+                SectionHeader(title = "Ad & Threat Blocking Analytics")
+                Spacer(Modifier.height(6.dp))
+                BlockedRatioBar(allowed = stats.allowedCount, blocked = stats.blockedCount)
+                if (stats.topBlockedDomains.isNotEmpty()) {
+                    Spacer(Modifier.height(12.dp))
+                    Text("Top Blocked Targets", color = GuardColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(6.dp))
+                    TopBlockedBarChart(stats.topBlockedDomains)
+                }
+            }
+        }
+
+        // Cellular Signal Monitor & Optimizer
         item {
             GlassCard(
-                onClick = { onNavigateTab(1) }
+                borderColor = riskColor(cellular.qualityLevel).copy(alpha = 0.45f)
             ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(riskColor(cellular.qualityLevel).copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.CellTower, contentDescription = null, tint = riskColor(cellular.qualityLevel))
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text("Cellular Signal Optimizer", color = GuardColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Text("${cellular.carrierName} · ${cellular.networkTypeLabel}", color = GuardColors.TextSecondary, fontSize = 11.sp)
+                        }
+                    }
+                    IconButton(onClick = onRefreshCellular, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh cell signal", tint = GuardColors.Info, modifier = Modifier.size(18.dp))
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = cellular.signalDbm?.let { "$it dBm" } ?: "Reading…",
+                        color = riskColor(cellular.qualityLevel),
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.Bottom) {
+                        for (b in 1..4) {
+                            val active = b <= cellular.levelBars
+                            Box(
+                                modifier = Modifier
+                                    .width(7.dp)
+                                    .height((6 + b * 5).dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(if (active) riskColor(cellular.qualityLevel) else GuardColors.Border)
+                            )
+                        }
+                    }
+                    RiskBadge(cellular.qualityLabel, cellular.qualityLevel)
+                }
+                Spacer(Modifier.height(6.dp))
+                KeyValueRow("Channel / Tower", cellular.bandOrChannel)
+                KeyValueRow("Quality (RSRQ/SINR)", cellular.rsrqOrSinr)
+                Spacer(Modifier.height(4.dp))
+                Text(cellular.note, color = GuardColors.TextMuted, fontSize = 11.sp, lineHeight = 15.sp)
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(
+                        onClick = onOpenMobileNetworkSettings,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(9.dp),
+                        border = BorderStroke(1.dp, GuardColors.BorderBright),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+                    ) {
+                        Text("5G/4G", color = GuardColors.TextPrimary, fontSize = 11.sp, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = onOpenAirplaneSettings,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(9.dp),
+                        border = BorderStroke(1.dp, GuardColors.BorderBright),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+                    ) {
+                        Icon(Icons.Rounded.AirplanemodeActive, contentDescription = null, tint = GuardColors.Info, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(3.dp))
+                        Text("Reset", color = GuardColors.TextPrimary, fontSize = 11.sp, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = onOpenWifiCallingSettings,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(9.dp),
+                        border = BorderStroke(1.dp, GuardColors.BorderBright),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+                    ) {
+                        Icon(Icons.Rounded.WifiCalling, contentDescription = null, tint = GuardColors.Safe, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(3.dp))
+                        Text("Wi-Fi Call", color = GuardColors.TextPrimary, fontSize = 11.sp, maxLines = 1)
+                    }
+                }
+            }
+        }
+
+        // Wi-Fi Quick Snapshot
+        item {
+            GlassCard(onClick = { onNavigateTab(1) }) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
@@ -305,17 +427,12 @@ fun DashboardScreen(
                             .background(GuardColors.InfoBg),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Wifi,
-                            contentDescription = null,
-                            tint = GuardColors.Info,
-                            modifier = Modifier.size(22.dp)
-                        )
+                        Icon(Icons.Rounded.Wifi, contentDescription = null, tint = GuardColors.Info, modifier = Modifier.size(22.dp))
                     }
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (wifiReport?.connected == true) wifiReport.ssid else "Wi-Fi Security Audit",
+                            text = if (wifiReport?.connected == true) wifiReport.ssid else "Wi-Fi Auditor & Channels",
                             color = GuardColors.TextPrimary,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -326,17 +443,13 @@ fun DashboardScreen(
                             text = if (wifiReport?.connected == true) {
                                 "${wifiReport.securityType} · ${wifiReport.band} · Score ${wifiReport.safetyScore}/100"
                             } else {
-                                "Tap to inspect Wi-Fi encryption, Evil Twin & DNS"
+                                "Audit encryption, Evil Twin, DNS & channel spectrum"
                             },
                             color = GuardColors.TextSecondary,
                             fontSize = 12.sp
                         )
                     }
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = null,
-                        tint = GuardColors.TextMuted
-                    )
+                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = GuardColors.TextMuted)
                 }
             }
         }
@@ -356,20 +469,16 @@ fun DashboardScreen(
                     Spacer(Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (config.batteryUnrestricted) {
-                                "ColorOS Background Protection Ready"
-                            } else {
-                                "Keep OneGuard Alive on ColorOS"
-                            },
+                            text = if (config.batteryUnrestricted) "ColorOS Keep-Alive Ready" else "Keep OneGuard Alive on ColorOS",
                             color = GuardColors.TextPrimary,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
                             text = if (config.batteryUnrestricted) {
-                                "Battery optimization is disabled so ColorOS won't kill your VPN shield."
+                                "Battery optimization disabled. Tip: Add the OneGuard Quick Settings tile in your ColorOS shade!"
                             } else {
-                                "ColorOS aggressively suspends background VPNs. Allow background activity & lock OneGuard in Recents."
+                                "Disable battery optimization & lock OneGuard in Recents so ColorOS doesn't stop your VPN."
                             },
                             color = GuardColors.TextSecondary,
                             fontSize = 12.sp,
@@ -384,10 +493,7 @@ fun DashboardScreen(
                             onClick = onRequestBatteryOptimization,
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = GuardColors.Warning,
-                                contentColor = GuardColors.Background
-                            ),
+                            colors = ButtonDefaults.buttonColors(containerColor = GuardColors.Warning, contentColor = GuardColors.Background),
                             contentPadding = PaddingValues(vertical = 8.dp)
                         ) {
                             Text("Allow Unrestricted", fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -398,12 +504,7 @@ fun DashboardScreen(
                             border = BorderStroke(1.dp, GuardColors.BorderBright),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Settings,
-                                contentDescription = null,
-                                tint = GuardColors.TextSecondary,
-                                modifier = Modifier.size(16.dp)
-                            )
+                            Icon(Icons.Rounded.Settings, contentDescription = null, tint = GuardColors.TextSecondary, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("App Info", color = GuardColors.TextPrimary, fontSize = 12.sp)
                         }
@@ -412,18 +513,13 @@ fun DashboardScreen(
             }
         }
 
-        // Top Security Findings Preview
         val urgentFindings = wifiReport?.findings
             ?.filter { it.level == RiskLevel.CRITICAL || it.level == RiskLevel.WARNING }
             ?.take(2)
             .orEmpty()
         if (urgentFindings.isNotEmpty()) {
-            item {
-                SectionHeader(title = "Attention Needed", subtitle = "Latest findings from your Wi-Fi audit")
-            }
-            urgentFindings.forEach { finding ->
-                item { FindingRow(finding) }
-            }
+            item { SectionHeader(title = "Attention Needed", subtitle = "From latest Wi-Fi audit") }
+            urgentFindings.forEach { finding -> item { FindingRow(finding) } }
         }
 
         item { Spacer(Modifier.height(12.dp)) }

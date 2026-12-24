@@ -33,7 +33,10 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Upload
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -47,6 +50,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -62,6 +66,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.oneguard.netsec.data.BlockCategory
+import com.oneguard.netsec.data.BlockDecision
 import com.oneguard.netsec.data.DnsResolver
 import com.oneguard.netsec.data.InstalledAppInfo
 import com.oneguard.netsec.data.RiskLevel
@@ -90,12 +95,18 @@ fun FirewallScreen(
     onSwitchModeAndStart: (VpnMode) -> Unit,
     onSelectResolver: (DnsResolver) -> Unit,
     onToggleDoh: (Boolean) -> Unit,
+    onToggleAutoUpdate: (Boolean) -> Unit,
+    onToggleAggressiveAdBlock: (Boolean) -> Unit,
+    onToggleBlockSvcb: (Boolean) -> Unit,
     onToggleCategory: (BlockCategory) -> Unit,
     onAddBlockDomain: (String) -> Unit,
     onRemoveBlockDomain: (String) -> Unit,
     onAddAllowDomain: (String) -> Unit,
     onRemoveAllowDomain: (String) -> Unit,
+    onTestDomain: (String) -> BlockDecision,
     onUpdateCommunityList: () -> Unit,
+    onExportBackupJson: () -> Unit,
+    onImportBackupJson: (String) -> Result<String>,
     onClearLogs: () -> Unit,
     onShareCsv: () -> Unit
 ) {
@@ -108,20 +119,11 @@ fun FirewallScreen(
             .padding(horizontal = 16.dp)
             .padding(top = 16.dp)
     ) {
-        Text(
-            text = "Firewall & Monitor",
-            color = GuardColors.TextPrimary,
-            fontSize = 22.sp,
-            fontWeight = FontWeight.ExtraBold
-        )
-        Text(
-            text = "Per-app rules, DNS/tracker blocker & live traffic log",
-            color = GuardColors.TextSecondary,
-            fontSize = 12.sp
-        )
+        Text("Firewall & AdBlock", color = GuardColors.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
+        Text("Autonomous multi-feed AdBlock, App Firewall & live log", color = GuardColors.TextSecondary, fontSize = 12.sp)
         Spacer(Modifier.height(12.dp))
         SegmentedTabs(
-            tabs = listOf("Apps", "DNS Shield", "Live Log"),
+            tabs = listOf("Apps", "AdBlock / DNS", "Live Log"),
             selectedIndex = tabIndex,
             onSelect = { tabIndex = it }
         )
@@ -144,12 +146,18 @@ fun FirewallScreen(
                 onActivateDnsMode = { onSwitchModeAndStart(VpnMode.DNS_SHIELD) },
                 onSelectResolver = onSelectResolver,
                 onToggleDoh = onToggleDoh,
+                onToggleAutoUpdate = onToggleAutoUpdate,
+                onToggleAggressive = onToggleAggressiveAdBlock,
+                onToggleBlockSvcb = onToggleBlockSvcb,
                 onToggleCategory = onToggleCategory,
                 onAddBlockDomain = onAddBlockDomain,
                 onRemoveBlockDomain = onRemoveBlockDomain,
                 onAddAllowDomain = onAddAllowDomain,
                 onRemoveAllowDomain = onRemoveAllowDomain,
-                onUpdateCommunityList = onUpdateCommunityList
+                onTestDomain = onTestDomain,
+                onUpdateCommunityList = onUpdateCommunityList,
+                onExportBackupJson = onExportBackupJson,
+                onImportBackupJson = onImportBackupJson
             )
             2 -> TrafficLogTab(
                 logs = logs,
@@ -172,7 +180,7 @@ private fun AppsFirewallTab(
     onActivateFirewallMode: () -> Unit
 ) {
     var search by remember { mutableStateOf("") }
-    var filter by remember { mutableIntStateOf(0) } // 0=User, 1=Blocked, 2=All, 3=System
+    var filter by remember { mutableIntStateOf(0) }
 
     val filtered = remember(apps, search, filter) {
         apps.filter { app ->
@@ -201,31 +209,20 @@ private fun AppsFirewallTab(
                     containerColor = GuardColors.WarningBg.copy(alpha = 0.35f)
                 ) {
                     Text(
-                        text = if (vpnStatus.running) "Currently running DNS Shield mode" else "Shield VPN is stopped",
+                        text = if (vpnStatus.running) "Currently in DNS Shield mode" else "Shield VPN is stopped",
                         color = GuardColors.TextPrimary,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold
                     )
-                    Text(
-                        text = "Toggle the apps you want blocked below, then switch to App Firewall mode to drop all their traffic.",
-                        color = GuardColors.TextSecondary,
-                        fontSize = 11.sp
-                    )
+                    Text("Toggle apps below, then activate App Firewall mode to drop all their traffic.", color = GuardColors.TextSecondary, fontSize = 11.sp)
                     Spacer(Modifier.height(8.dp))
                     Button(
                         onClick = onActivateFirewallMode,
                         shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = GuardColors.Warning,
-                            contentColor = GuardColors.Background
-                        ),
+                        colors = ButtonDefaults.buttonColors(containerColor = GuardColors.Warning, contentColor = GuardColors.Background),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                     ) {
-                        Text(
-                            "Activate App Firewall (${config.blockedPackages.size} blocked)",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Text("Activate App Firewall (${config.blockedPackages.size} blocked)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -247,10 +244,7 @@ private fun AppsFirewallTab(
                 )
             )
             Spacer(Modifier.height(6.dp))
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("User", "Blocked (${config.blockedPackages.size})", "All", "System").forEachIndexed { idx, label ->
                     FilterChip(
                         selected = filter == idx,
@@ -267,11 +261,7 @@ private fun AppsFirewallTab(
         }
 
         if (loading) {
-            item {
-                Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = GuardColors.Safe)
-                }
-            }
+            item { Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = GuardColors.Safe) } }
         } else {
             items(filtered, key = { it.packageName }) { app ->
                 AppRow(app = app, onToggle = { blocked -> onToggleAppBlocked(app.packageName, blocked) })
@@ -283,62 +273,29 @@ private fun AppsFirewallTab(
 @Composable
 private fun AppRow(app: InstalledAppInfo, onToggle: (Boolean) -> Unit) {
     val bmp = remember(app.packageName) { drawableToBitmap(app.icon) }
-    GlassCard(
-        borderColor = if (app.blocked) GuardColors.Critical.copy(alpha = 0.55f) else GuardColors.Border
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+    GlassCard(borderColor = if (app.blocked) GuardColors.Critical.copy(alpha = 0.55f) else GuardColors.Border) {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             if (bmp != null) {
-                Image(
-                    bitmap = bmp.asImageBitmap(),
-                    contentDescription = null,
-                    modifier = Modifier.size(36.dp).clip(RoundedCornerShape(8.dp))
-                )
+                Image(bitmap = bmp.asImageBitmap(), contentDescription = null, modifier = Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)))
             } else {
-                Icon(
-                    imageVector = Icons.Rounded.Android,
-                    contentDescription = null,
-                    tint = GuardColors.TextMuted,
-                    modifier = Modifier.size(34.dp)
-                )
+                Icon(Icons.Rounded.Android, contentDescription = null, tint = GuardColors.TextMuted, modifier = Modifier.size(34.dp))
             }
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = app.appName,
-                        color = GuardColors.TextPrimary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
+                    Text(app.appName, color = GuardColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                     if (app.isSystem) {
                         Spacer(Modifier.width(6.dp))
                         RiskBadge("SYS", RiskLevel.INFO)
                     }
                 }
-                Text(
-                    text = app.packageName,
-                    color = GuardColors.TextMuted,
-                    fontSize = 10.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Text(app.packageName, color = GuardColors.TextMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Spacer(Modifier.width(8.dp))
             Switch(
                 checked = app.blocked,
                 onCheckedChange = onToggle,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = GuardColors.TextPrimary,
-                    checkedTrackColor = GuardColors.Critical,
-                    uncheckedThumbColor = GuardColors.Safe,
-                    uncheckedTrackColor = GuardColors.SafeBg
-                )
+                colors = SwitchDefaults.colors(checkedThumbColor = GuardColors.TextPrimary, checkedTrackColor = GuardColors.Critical, uncheckedThumbColor = GuardColors.Safe, uncheckedTrackColor = GuardColors.SafeBg)
             )
         }
     }
@@ -353,14 +310,24 @@ private fun DnsBlockerTab(
     onActivateDnsMode: () -> Unit,
     onSelectResolver: (DnsResolver) -> Unit,
     onToggleDoh: (Boolean) -> Unit,
+    onToggleAutoUpdate: (Boolean) -> Unit,
+    onToggleAggressive: (Boolean) -> Unit,
+    onToggleBlockSvcb: (Boolean) -> Unit,
     onToggleCategory: (BlockCategory) -> Unit,
     onAddBlockDomain: (String) -> Unit,
     onRemoveBlockDomain: (String) -> Unit,
     onAddAllowDomain: (String) -> Unit,
     onRemoveAllowDomain: (String) -> Unit,
-    onUpdateCommunityList: () -> Unit
+    onTestDomain: (String) -> BlockDecision,
+    onUpdateCommunityList: () -> Unit,
+    onExportBackupJson: () -> Unit,
+    onImportBackupJson: (String) -> Result<String>
 ) {
     var domainInput by remember { mutableStateOf("") }
+    var testInput by remember { mutableStateOf("") }
+    var testResult by remember { mutableStateOf<BlockDecision?>(null) }
+    var showImportDialog by remember { mutableStateOf(false) }
+    var importStatus by remember { mutableStateOf<String?>(null) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -369,29 +336,14 @@ private fun DnsBlockerTab(
     ) {
         if (!(vpnStatus.running && vpnStatus.mode == VpnMode.DNS_SHIELD)) {
             item {
-                GlassCard(
-                    borderColor = GuardColors.Info.copy(alpha = 0.45f),
-                    containerColor = GuardColors.InfoBg.copy(alpha = 0.35f)
-                ) {
-                    Text(
-                        text = "Activate DNS Shield to enforce filtering",
-                        color = GuardColors.TextPrimary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = "Encrypts DNS via DoH and blocks threats/trackers for all apps without slowing down video or games.",
-                        color = GuardColors.TextSecondary,
-                        fontSize = 11.sp
-                    )
+                GlassCard(borderColor = GuardColors.Info.copy(alpha = 0.45f), containerColor = GuardColors.InfoBg.copy(alpha = 0.35f)) {
+                    Text("Activate DNS Shield to enforce AdBlock", color = GuardColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Intercepts IPv4 + IPv6 DNS, encrypts via DoH, and sinkholes ads/trackers across every app.", color = GuardColors.TextSecondary, fontSize = 11.sp)
                     Spacer(Modifier.height(8.dp))
                     Button(
                         onClick = onActivateDnsMode,
                         shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = GuardColors.Safe,
-                            contentColor = GuardColors.Background
-                        )
+                        colors = ButtonDefaults.buttonColors(containerColor = GuardColors.Safe, contentColor = GuardColors.Background)
                     ) {
                         Text("Enable DNS Shield", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
@@ -399,42 +351,85 @@ private fun DnsBlockerTab(
             }
         }
 
-        // DoH toggle + resolver picker
+        // Autonomous AdBlock Controls
         item {
-            GlassCard {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+            GlassCard(borderColor = GuardColors.Safe.copy(alpha = 0.4f)) {
+                Text("Autonomous AdBlock Engine", color = GuardColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Text("Merges AdAway + StevenBlack + HaGeZi Multi-Light with safe UPI/banking allowlist.", color = GuardColors.TextSecondary, fontSize = 11.sp)
+                Spacer(Modifier.height(8.dp))
+                ToggleLine("Encrypted DNS-over-HTTPS (DoH)", "Defeats ISP snooping & DNS hijacking", config.dohEnabled, onToggleDoh)
+                ToggleLine("Aggressive Heuristic Blocking", "Blocks rotating ad/pixel/analytics subdomains", config.aggressiveAdBlock, onToggleAggressive)
+                ToggleLine("HTTPS/SVCB Anti-Bypass", "Prevents browsers from dodging DNS rules", config.blockHttpsSvcbBypass, onToggleBlockSvcb)
+                ToggleLine("Auto-Sync Feeds Every 24h", "Silently refreshes blocklists when stale", config.autoUpdateBlocklist, onToggleAutoUpdate)
+                Spacer(Modifier.height(8.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Encrypted DNS-over-HTTPS (DoH)",
-                            color = GuardColors.TextPrimary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
+                            text = "${config.builtinDomainCount + config.communityDomainCount} total rules active",
+                            color = GuardColors.Safe,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Prevents ISP snooping & DNS hijacking via TLS",
-                            color = GuardColors.TextSecondary,
-                            fontSize = 11.sp
+                            text = if (config.communityUpdatedAt > 0L) "Last sync: ${NetUtils.formatDateTime(config.communityUpdatedAt)}" else "Not synced yet",
+                            color = GuardColors.TextMuted,
+                            fontSize = 10.sp
                         )
+                        if (!message.isNullOrBlank()) Text(message, color = GuardColors.Info, fontSize = 11.sp)
                     }
-                    Switch(
-                        checked = config.dohEnabled,
-                        onCheckedChange = onToggleDoh,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = GuardColors.Background,
-                            checkedTrackColor = GuardColors.Safe
-                        )
-                    )
+                    OutlinedButton(
+                        onClick = onUpdateCommunityList,
+                        enabled = !updating,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, GuardColors.Info)
+                    ) {
+                        if (updating) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = GuardColors.Info)
+                        else Icon(Icons.Rounded.CloudDownload, contentDescription = null, tint = GuardColors.Info, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (updating) "Sync…" else "Sync Now", color = GuardColors.Info, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }
 
+        // Live AdBlock Test Checker
         item {
-            SectionHeader(title = "Upstream DNS Resolver")
+            GlassCard {
+                Text("Test Domain Against AdBlock", color = GuardColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = testInput,
+                        onValueChange = { testInput = it },
+                        placeholder = { Text("e.g. ads.flipkart.com", fontSize = 12.sp, color = GuardColors.TextMuted) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = GuardColors.Info,
+                            unfocusedBorderColor = GuardColors.Border,
+                            focusedTextColor = GuardColors.TextPrimary,
+                            unfocusedTextColor = GuardColors.TextPrimary
+                        )
+                    )
+                    Button(
+                        onClick = { if (testInput.isNotBlank()) testResult = onTestDomain(testInput) },
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = GuardColors.Info, contentColor = GuardColors.Background)
+                    ) { Text("Test", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                }
+                testResult?.let { res ->
+                    Spacer(Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        RiskBadge(if (res.blocked) "BLOCKED" else "ALLOWED", if (res.blocked) RiskLevel.CRITICAL else RiskLevel.SAFE)
+                        Text(res.reason, color = GuardColors.TextSecondary, fontSize = 11.sp)
+                    }
+                }
+            }
         }
+
+        // Upstream DNS Resolvers
+        item { SectionHeader(title = "Upstream DNS Resolver") }
         items(DnsResolver.entries) { resolver ->
             val selected = config.resolver == resolver
             GlassCard(
@@ -442,105 +437,61 @@ private fun DnsBlockerTab(
                 containerColor = if (selected) GuardColors.SafeBg.copy(alpha = 0.45f) else GuardColors.Surface,
                 onClick = { onSelectResolver(resolver) }
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Column {
-                        Text(
-                            text = resolver.displayName,
-                            color = GuardColors.TextPrimary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "${resolver.ip} · ${resolver.tag}",
-                            color = GuardColors.TextSecondary,
-                            fontSize = 11.sp
-                        )
+                        Text(resolver.displayName, color = GuardColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Text("${resolver.ip} · ${resolver.tag}", color = GuardColors.TextSecondary, fontSize = 11.sp)
                     }
-                    if (selected) {
-                        Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = GuardColors.Safe)
-                    }
+                    if (selected) Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = GuardColors.Safe)
                 }
             }
         }
 
-        // Category toggles
-        item {
-            SectionHeader(
-                title = "Blocklist Categories",
-                subtitle = "${config.builtinDomainCount} built-in + ${config.communityDomainCount} community domains"
-            )
-        }
+        // Categories
+        item { SectionHeader(title = "Blocklist Categories") }
         items(BlockCategory.entries) { cat ->
             val enabled = cat in config.blockCategories
             GlassCard {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(cat.label, color = GuardColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        Text(cat.description, color = GuardColors.TextSecondary, fontSize = 11.sp)
-                    }
-                    Switch(
-                        checked = enabled,
-                        onCheckedChange = { onToggleCategory(cat) },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = GuardColors.Background,
-                            checkedTrackColor = GuardColors.Safe
-                        )
-                    )
-                }
+                ToggleLine(cat.label, cat.description, enabled) { onToggleCategory(cat) }
             }
         }
 
-        // Community list update
+        // Backup / Restore Rules
         item {
             GlassCard {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Community Hosts Feed", color = GuardColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            text = if (config.communityDomainCount > 0) {
-                                "${config.communityDomainCount} domains cached · Updated ${NetUtils.formatDateTime(config.communityUpdatedAt)}"
-                            } else {
-                                "Optional sync from StevenBlack unified hosts list"
-                            },
-                            color = GuardColors.TextSecondary,
-                            fontSize = 11.sp
-                        )
-                        if (!message.isNullOrBlank()) {
-                            Text(message, color = GuardColors.Info, fontSize = 11.sp)
-                        }
-                    }
-                    Spacer(Modifier.width(8.dp))
+                Text("Backup & Restore Rules (JSON)", color = GuardColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text("Save or restore all custom rules, blocked apps, resolver & AdBlock settings.", color = GuardColors.TextSecondary, fontSize = 11.sp)
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
-                        onClick = onUpdateCommunityList,
-                        enabled = !updating,
+                        onClick = onExportBackupJson,
+                        modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(10.dp),
                         border = BorderStroke(1.dp, GuardColors.Info)
                     ) {
-                        if (updating) {
-                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = GuardColors.Info)
-                        } else {
-                            Icon(Icons.Rounded.CloudDownload, contentDescription = null, tint = GuardColors.Info, modifier = Modifier.size(16.dp))
-                        }
+                        Icon(Icons.Rounded.Upload, contentDescription = null, tint = GuardColors.Info, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text(if (updating) "Sync…" else "Sync", color = GuardColors.Info, fontSize = 12.sp)
+                        Text("Export", color = GuardColors.Info, fontSize = 12.sp)
                     }
+                    OutlinedButton(
+                        onClick = { showImportDialog = true },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, GuardColors.Safe)
+                    ) {
+                        Icon(Icons.Rounded.Download, contentDescription = null, tint = GuardColors.Safe, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Import", color = GuardColors.Safe, fontSize = 12.sp)
+                    }
+                }
+                if (!importStatus.isNullOrBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(importStatus!!, color = GuardColors.Info, fontSize = 11.sp)
                 }
             }
         }
 
-        // Custom domain rules
+        // Custom Domain Rules
         item {
             GlassCard {
                 Text("Custom Domain Rules", color = GuardColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
@@ -563,12 +514,7 @@ private fun DnsBlockerTab(
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
-                        onClick = {
-                            if (domainInput.isNotBlank()) {
-                                onAddBlockDomain(domainInput)
-                                domainInput = ""
-                            }
-                        },
+                        onClick = { if (domainInput.isNotBlank()) { onAddBlockDomain(domainInput); domainInput = "" } },
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = GuardColors.Critical, contentColor = GuardColors.TextPrimary)
@@ -578,12 +524,7 @@ private fun DnsBlockerTab(
                         Text("Block", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                     Button(
-                        onClick = {
-                            if (domainInput.isNotBlank()) {
-                                onAddAllowDomain(domainInput)
-                                domainInput = ""
-                            }
-                        },
+                        onClick = { if (domainInput.isNotBlank()) { onAddAllowDomain(domainInput); domainInput = "" } },
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = GuardColors.Safe, contentColor = GuardColors.Background)
@@ -593,43 +534,80 @@ private fun DnsBlockerTab(
                         Text("Allow", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                 }
-
                 if (config.customBlockDomains.isNotEmpty()) {
                     Spacer(Modifier.height(10.dp))
                     Text("Blocked (${config.customBlockDomains.size})", color = GuardColors.Critical, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    config.customBlockDomains.sorted().forEach { dom ->
-                        RuleChipRow(dom, isBlock = true, onRemove = { onRemoveBlockDomain(dom) })
-                    }
+                    config.customBlockDomains.sorted().forEach { dom -> RuleChipRow(dom, true) { onRemoveBlockDomain(dom) } }
                 }
                 if (config.customAllowDomains.isNotEmpty()) {
                     Spacer(Modifier.height(10.dp))
                     Text("Allowed (${config.customAllowDomains.size})", color = GuardColors.Safe, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    config.customAllowDomains.sorted().forEach { dom ->
-                        RuleChipRow(dom, isBlock = false, onRemove = { onRemoveAllowDomain(dom) })
-                    }
+                    config.customAllowDomains.sorted().forEach { dom -> RuleChipRow(dom, false) { onRemoveAllowDomain(dom) } }
                 }
             }
         }
+    }
+
+    if (showImportDialog) {
+        var jsonText by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showImportDialog = false },
+            containerColor = GuardColors.Surface,
+            title = { Text("Restore Backup JSON", color = GuardColors.TextPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = jsonText,
+                    onValueChange = { jsonText = it },
+                    placeholder = { Text("Paste exported JSON here…", fontSize = 12.sp) },
+                    minLines = 5,
+                    maxLines = 8,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = GuardColors.Safe,
+                        unfocusedBorderColor = GuardColors.Border,
+                        focusedTextColor = GuardColors.TextPrimary,
+                        unfocusedTextColor = GuardColors.TextPrimary
+                    )
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val r = onImportBackupJson(jsonText)
+                        importStatus = r.getOrElse { it.message ?: "Import failed" }
+                        showImportDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = GuardColors.Safe, contentColor = GuardColors.Background)
+                ) { Text("Restore", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = { TextButton(onClick = { showImportDialog = false }) { Text("Cancel", color = GuardColors.TextSecondary) } }
+        )
+    }
+}
+
+@Composable
+private fun ToggleLine(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, color = GuardColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text(subtitle, color = GuardColors.TextSecondary, fontSize = 11.sp)
+        }
+        Spacer(Modifier.width(8.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = onChange,
+            colors = SwitchDefaults.colors(checkedThumbColor = GuardColors.Background, checkedTrackColor = GuardColors.Safe)
+        )
     }
 }
 
 @Composable
 private fun RuleChipRow(domain: String, isBlock: Boolean, onRemove: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 2.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = domain,
-            color = if (isBlock) GuardColors.Critical else GuardColors.Safe,
-            fontSize = 12.sp,
-            modifier = Modifier.weight(1f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+    Row(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Text(domain, color = if (isBlock) GuardColors.Critical else GuardColors.Safe, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
         IconButton(onClick = onRemove, modifier = Modifier.size(26.dp)) {
             Icon(Icons.Rounded.Close, contentDescription = "Remove rule", tint = GuardColors.TextMuted, modifier = Modifier.size(16.dp))
         }
@@ -644,7 +622,7 @@ private fun TrafficLogTab(
     onClearLogs: () -> Unit,
     onShareCsv: () -> Unit
 ) {
-    var filter by remember { mutableIntStateOf(0) } // 0=All, 1=Blocked, 2=Allowed, 3=DNS, 4=Firewall
+    var filter by remember { mutableIntStateOf(0) }
     var query by remember { mutableStateOf("") }
 
     val filtered = remember(logs, filter, query) {
@@ -662,11 +640,7 @@ private fun TrafficLogTab(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
@@ -681,28 +655,17 @@ private fun TrafficLogTab(
                     unfocusedTextColor = GuardColors.TextPrimary
                 )
             )
-            IconButton(onClick = onShareCsv) {
-                Icon(Icons.Rounded.Share, contentDescription = "Export CSV", tint = GuardColors.Info)
-            }
-            IconButton(onClick = onClearLogs) {
-                Icon(Icons.Rounded.DeleteSweep, contentDescription = "Clear logs", tint = GuardColors.TextSecondary)
-            }
+            IconButton(onClick = onShareCsv) { Icon(Icons.Rounded.Share, contentDescription = "Export CSV", tint = GuardColors.Info) }
+            IconButton(onClick = onClearLogs) { Icon(Icons.Rounded.DeleteSweep, contentDescription = "Clear logs", tint = GuardColors.TextSecondary) }
         }
         Spacer(Modifier.height(4.dp))
-        Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf("All", "Blocked", "Allowed", "DNS", "Firewall").forEachIndexed { idx, label ->
                 FilterChip(
                     selected = filter == idx,
                     onClick = { filter = idx },
                     label = { Text(label, fontSize = 11.sp) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = GuardColors.InfoBg,
-                        selectedLabelColor = GuardColors.Info,
-                        labelColor = GuardColors.TextSecondary
-                    )
+                    colors = FilterChipDefaults.filterChipColors(selectedContainerColor = GuardColors.InfoBg, selectedLabelColor = GuardColors.Info, labelColor = GuardColors.TextSecondary)
                 )
             }
         }
@@ -710,59 +673,22 @@ private fun TrafficLogTab(
 
         if (filtered.isEmpty()) {
             GlassCard {
-                Text(
-                    text = "No matching traffic events yet. Enable OneGuard Shield to monitor live DNS queries and blocked firewall packets.",
-                    color = GuardColors.TextSecondary,
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp
-                )
+                Text("No matching traffic events yet. Enable OneGuard Shield to monitor live IPv4/IPv6 DNS queries and blocked firewall packets.", color = GuardColors.TextSecondary, fontSize = 12.sp, lineHeight = 16.sp)
             }
         } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                contentPadding = PaddingValues(bottom = 16.dp)
-            ) {
+            LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(bottom = 16.dp)) {
                 items(filtered, key = { it.id }) { entry ->
-                    GlassCard(
-                        borderColor = if (entry.blocked) GuardColors.Critical.copy(alpha = 0.35f) else GuardColors.Border
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = entry.target,
-                                color = GuardColors.TextPrimary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
+                    GlassCard(borderColor = if (entry.blocked) GuardColors.Critical.copy(alpha = 0.35f) else GuardColors.Border) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text(entry.target, color = GuardColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                             Spacer(Modifier.width(6.dp))
-                            RiskBadge(
-                                label = if (entry.blocked) "BLOCKED" else entry.queryTypeOrProto,
-                                level = if (entry.blocked) RiskLevel.CRITICAL else RiskLevel.SAFE
-                            )
+                            RiskBadge(if (entry.blocked) "BLOCKED" else entry.queryTypeOrProto, if (entry.blocked) RiskLevel.CRITICAL else RiskLevel.SAFE)
                         }
                         Spacer(Modifier.height(2.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             val latencyPart = if (entry.latencyMs > 0) " · ${entry.latencyMs}ms" else ""
                             val detailPart = if (entry.detail.isNotBlank()) " · ${entry.detail}" else ""
-                            Text(
-                                text = "${NetUtils.formatTime(entry.timestampMs)} · ${entry.reason}$latencyPart$detailPart",
-                                color = GuardColors.TextMuted,
-                                fontSize = 10.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
+                            Text("${NetUtils.formatTime(entry.timestampMs)} · ${entry.reason}$latencyPart$detailPart", color = GuardColors.TextMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                             if (entry.type == TrafficType.DNS) {
                                 Spacer(Modifier.width(6.dp))
                                 Text(
@@ -770,9 +696,7 @@ private fun TrafficLogTab(
                                     color = if (entry.blocked) GuardColors.Safe else GuardColors.Critical,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.clickable {
-                                        if (entry.blocked) onAllowDomain(entry.target) else onBlockDomain(entry.target)
-                                    }
+                                    modifier = Modifier.clickable { if (entry.blocked) onAllowDomain(entry.target) else onBlockDomain(entry.target) }
                                 )
                             }
                         }
