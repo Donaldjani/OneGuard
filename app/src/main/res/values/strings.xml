@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">OneGuard</string>
+    <string name="vpn_channel_name">OneGuard Shield</string>
+    <string name="vpn_channel_desc">Persistent status for the local VPN firewall and DNS protection engine</string>
+    <string name="alerts_channel_name">Security Alerts</string>
+    <string name="alerts_channel_desc">Alerts for rogue Wi-Fi networks, DNS hijacking, and unknown LAN devices</string>
+</resources>
