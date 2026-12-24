@@ -8,6 +8,10 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URL
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLParameters
@@ -15,11 +19,14 @@ import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
 /**
- * Resolves DNS wire queries over encrypted DNS-over-HTTPS (RFC 8484) directly to the
- * resolver's IP address using a protected socket so there is never a DNS bootstrap or VPN loop.
- * Falls back cleanly to a protected UDP DNS query if DoH fails.
+ * Resilient encrypted DNS resolver engine:
+ * 1. Hedged DoH Racing (fires primary + secondary DoH simultaneously, takes fastest valid reply)
+ * 2. Automatic DoT (port 853, RFC 7858) fallback if DoH fails or is throttled
+ * 3. Protected UDP fallback only when explicitly needed
  */
 object DoHClient {
+
+    private val hedgePool = Executors.newCachedThreadPool()
 
     data class ForwardResult(
         val responseBytes: ByteArray?,
@@ -32,27 +39,66 @@ object DoHClient {
         queryBytes: ByteArray,
         resolver: DnsResolver,
         useDoh: Boolean,
+        hedgedRacing: Boolean = true,
+        dotFallback: Boolean = true,
         protectSocket: (Socket) -> Boolean,
         protectDatagram: (DatagramSocket) -> Boolean
     ): ForwardResult {
         val start = System.currentTimeMillis()
         if (useDoh) {
-            val dohRes = resolveOverDohRaw(queryBytes, resolver, protectSocket)
-            if (dohRes != null) {
-                return ForwardResult(dohRes, "DoH", System.currentTimeMillis() - start)
+            if (hedgedRacing) {
+                val secondary = if (resolver == DnsResolver.CLOUDFLARE_SEC) DnsResolver.QUAD9 else DnsResolver.CLOUDFLARE_SEC
+                val winner = raceDoh(queryBytes, resolver, secondary, protectSocket)
+                if (winner != null) {
+                    return ForwardResult(winner.first, "DoH Race (${winner.second.displayName})", System.currentTimeMillis() - start)
+                }
+            } else {
+                val dohRes = resolveOverDohRaw(queryBytes, resolver, protectSocket)
+                if (dohRes != null) {
+                    return ForwardResult(dohRes, "DoH", System.currentTimeMillis() - start)
+                }
             }
         }
+
+        if (dotFallback) {
+            val dotRes = DoTClient.resolve(queryBytes, resolver, protectSocket)
+            if (dotRes != null) {
+                return ForwardResult(dotRes, "DoT/853", System.currentTimeMillis() - start)
+            }
+        }
+
         val udpRes = resolveOverUdp(queryBytes, resolver.ip, protectDatagram)
         val elapsed = System.currentTimeMillis() - start
         return if (udpRes != null) {
-            ForwardResult(
-                udpRes,
-                if (useDoh) "UDP (fallback)" else "UDP",
-                elapsed
-            )
+            ForwardResult(udpRes, if (useDoh) "UDP (fallback)" else "UDP", elapsed)
         } else {
-            ForwardResult(null, if (useDoh) "DoH" else "UDP", elapsed, "Upstream timeout")
+            ForwardResult(null, "Failed", elapsed, "All upstream resolvers timed out")
         }
+    }
+
+    private fun raceDoh(
+        queryBytes: ByteArray,
+        primary: DnsResolver,
+        secondary: DnsResolver,
+        protectSocket: (Socket) -> Boolean
+    ): Pair<ByteArray, DnsResolver>? {
+        val winner = AtomicReference<Pair<ByteArray, DnsResolver>?>(null)
+        val done = CountDownLatch(1)
+        val finishedCount = java.util.concurrent.atomic.AtomicInteger(0)
+
+        for (r in listOf(primary, secondary)) {
+            hedgePool.execute {
+                val res = resolveOverDohRaw(queryBytes, r, protectSocket)
+                if (res != null && winner.compareAndSet(null, res to r)) {
+                    done.countDown()
+                }
+                if (finishedCount.incrementAndGet() == 2) {
+                    done.countDown()
+                }
+            }
+        }
+        try { done.await(3600L, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) {}
+        return winner.get()
     }
 
     private fun resolveOverDohRaw(
@@ -67,17 +113,14 @@ object DoHClient {
             val host = url.host
             val path = url.path.ifEmpty { "/dns-query" }
 
-            // Connect plain TCP socket directly to the resolver IP and protect() before connect
             rawSocket = Socket()
             protectSocket(rawSocket)
-            rawSocket.soTimeout = 3500
-            rawSocket.connect(InetSocketAddress(resolver.ip, 443), 3000)
+            rawSocket.soTimeout = 3000
+            rawSocket.connect(InetSocketAddress(resolver.ip, 443), 2600)
 
             val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
             sslSocket = factory.createSocket(rawSocket, host, 443, true) as SSLSocket
-            sslSocket.soTimeout = 3500
-
-            // Enforce SNI and standard HTTPS hostname verification against the resolver host
+            sslSocket.soTimeout = 3000
             val sslParams = SSLParameters().apply {
                 serverNames = listOf(SNIHostName(host))
                 endpointIdentificationAlgorithm = "HTTPS"
@@ -99,8 +142,7 @@ object DoHClient {
             out.write(queryBytes)
             out.flush()
 
-            val rawResp = sslSocket.inputStream.readBytes()
-            parseHttpBody(rawResp)
+            parseHttpBody(sslSocket.inputStream.readBytes())
         } catch (_: Exception) {
             null
         } finally {
@@ -111,7 +153,6 @@ object DoHClient {
 
     private fun parseHttpBody(raw: ByteArray): ByteArray? {
         if (raw.isEmpty()) return null
-        // Find \r\n\r\n boundary
         var boundary = -1
         for (i in 0 until raw.size - 3) {
             if (raw[i] == 13.toByte() && raw[i + 1] == 10.toByte() &&
@@ -126,8 +167,7 @@ object DoHClient {
         val statusLine = headerText.lineSequence().firstOrNull() ?: return null
         if (!statusLine.contains(" 200")) return null
 
-        val bodyStart = boundary + 4
-        val body = raw.copyOfRange(bodyStart, raw.size)
+        val body = raw.copyOfRange(boundary + 4, raw.size)
         return if (headerText.contains("transfer-encoding: chunked", ignoreCase = true)) {
             decodeChunked(body)
         } else {
@@ -168,7 +208,7 @@ object DoHClient {
         return try {
             socket = DatagramSocket()
             protectDatagram(socket)
-            socket.soTimeout = 2500
+            socket.soTimeout = 2200
             val addr = InetAddress.getByName(resolverIp)
             socket.send(DatagramPacket(queryBytes, queryBytes.size, addr, 53))
             val recvBuf = ByteArray(2048)
@@ -182,9 +222,6 @@ object DoHClient {
         }
     }
 
-    /**
-     * Convenience helper for non-VPN diagnostic DoH JSON queries.
-     */
     fun queryDohJson(resolver: DnsResolver, domain: String, recordType: String = "A"): Pair<List<String>, Long> {
         val start = System.currentTimeMillis()
         var conn: HttpsURLConnection? = null
@@ -201,16 +238,14 @@ object DoHClient {
             if (conn.responseCode !in 200..299) {
                 return emptyList<String>() to (System.currentTimeMillis() - start)
             }
-            val text = conn.inputStream.bufferedReader().readText()
-            val json = org.json.JSONObject(text)
+            val json = org.json.JSONObject(conn.inputStream.bufferedReader().readText())
             val answers = json.optJSONArray("Answer") ?: return emptyList<String>() to (System.currentTimeMillis() - start)
             val ips = mutableListOf<String>()
             val expectedType = if (recordType == "AAAA") 28 else 1
             for (i in 0 until answers.length()) {
                 val obj = answers.getJSONObject(i)
                 if (obj.optInt("type") == expectedType) {
-                    val data = obj.optString("data")
-                    if (data.isNotBlank()) ips.add(data)
+                    obj.optString("data").takeIf { it.isNotBlank() }?.let { ips.add(it) }
                 }
             }
             ips to (System.currentTimeMillis() - start)

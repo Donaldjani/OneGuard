@@ -228,7 +228,9 @@ class BlocklistEngine(
         val COMMUNITY_FEEDS = listOf(
             FeedSource("AdAway", "https://adaway.org/hosts.txt"),
             FeedSource("StevenBlack", "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"),
-            FeedSource("HaGeZi Multi-Light", "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/domains/light.txt")
+            FeedSource("HaGeZi Multi-Light", "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/domains/light.txt"),
+            FeedSource("HaGeZi Multi-Pro", "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/domains/pro.txt"),
+            FeedSource("OISD Big", "https://big.oisd.nl/domainswild")
         )
 
         // Heuristic patterns catching newly-rotated ad, analytics, and telemetry subdomains

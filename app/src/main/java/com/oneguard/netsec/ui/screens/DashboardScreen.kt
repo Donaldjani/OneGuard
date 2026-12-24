@@ -94,6 +94,7 @@ fun DashboardScreen(
     onOpenWifiCallingSettings: () -> Unit,
     onRequestBatteryOptimization: () -> Unit,
     onOpenAppSettings: () -> Unit,
+    onOpenSuite: () -> Unit,
     onNavigateTab: (Int) -> Unit
 ) {
     val unknownCount = lanDevices.count { it.isNewUnknown && !it.isTrusted }
@@ -110,7 +111,7 @@ fun DashboardScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Header with Theme & Alert Toggles
+        // Header with Pro Suite, Theme & Alert Toggles
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -119,16 +120,24 @@ fun DashboardScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "OneGuard v1.1",
+                        text = "OneGuard v1.3",
                         color = GuardColors.TextPrimary,
-                        fontSize = 23.sp,
+                        fontSize = 22.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
                     Text(
                         text = "OnePlus 11 · ColorOS Defense Suite",
                         color = GuardColors.TextSecondary,
-                        fontSize = 12.sp
+                        fontSize = 11.sp
                     )
+                }
+                OutlinedButton(
+                    onClick = onOpenSuite,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, GuardColors.Safe),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text("Pro Suite", color = GuardColors.Safe, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
                 IconButton(onClick = { onToggleAlerts(!config.alertsEnabled) }) {
                     Icon(

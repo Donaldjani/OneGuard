@@ -35,6 +35,50 @@ class GuardPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_BLOCK_HTTPS_SVCB, true)
         set(value) = prefs.edit().putBoolean(KEY_BLOCK_HTTPS_SVCB, value).apply()
 
+    var hedgedDohEnabled: Boolean
+        get() = prefs.getBoolean(KEY_HEDGED_DOH, true)
+        set(value) = prefs.edit().putBoolean(KEY_HEDGED_DOH, value).apply()
+
+    var dotFallbackEnabled: Boolean
+        get() = prefs.getBoolean(KEY_DOT_FALLBACK, true)
+        set(value) = prefs.edit().putBoolean(KEY_DOT_FALLBACK, value).apply()
+
+    var autoStartOnBoot: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_BOOT, false)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_BOOT, value).apply()
+
+    var biometricLockEnabled: Boolean
+        get() = prefs.getBoolean(KEY_BIOMETRIC_LOCK, false)
+        set(value) = prefs.edit().putBoolean(KEY_BIOMETRIC_LOCK, value).apply()
+
+    var screenshotShieldEnabled: Boolean
+        get() = prefs.getBoolean(KEY_SCREENSHOT_SHIELD, false)
+        set(value) = prefs.edit().putBoolean(KEY_SCREENSHOT_SHIELD, value).apply()
+
+    var captiveAutoPauseEnabled: Boolean
+        get() = prefs.getBoolean(KEY_CAPTIVE_AUTOPAUSE, true)
+        set(value) = prefs.edit().putBoolean(KEY_CAPTIVE_AUTOPAUSE, value).apply()
+
+    var networkProfile: NetworkProfile
+        get() = try {
+            NetworkProfile.valueOf(prefs.getString(KEY_PROFILE, NetworkProfile.AUTO.name)!!)
+        } catch (_: Exception) {
+            NetworkProfile.AUTO
+        }
+        set(value) = prefs.edit().putString(KEY_PROFILE, value.name).apply()
+
+    var snoozeUntilMs: Long
+        get() = prefs.getLong(KEY_SNOOZE_UNTIL, 0L)
+        set(value) = prefs.edit().putLong(KEY_SNOOZE_UNTIL, value).apply()
+
+    var dualLinkDownloadEnabled: Boolean
+        get() = prefs.getBoolean(KEY_DUAL_LINK_DL, true)
+        set(value) = prefs.edit().putBoolean(KEY_DUAL_LINK_DL, value).apply()
+
+    var extraProFeedsEnabled: Boolean
+        get() = prefs.getBoolean(KEY_EXTRA_PRO_FEEDS, true)
+        set(value) = prefs.edit().putBoolean(KEY_EXTRA_PRO_FEEDS, value).apply()
+
     var vpnMode: VpnMode
         get() = try {
             VpnMode.valueOf(prefs.getString(KEY_VPN_MODE, VpnMode.DNS_SHIELD.name)!!)
@@ -320,5 +364,15 @@ class GuardPreferences(context: Context) {
         private const val KEY_CUMULATIVE_QUERIES = "cumulative_queries"
         private const val KEY_CUMULATIVE_BLOCKED = "cumulative_blocked"
         private const val KEY_SCAN_HISTORY = "scan_history_json"
+        private const val KEY_HEDGED_DOH = "hedged_doh"
+        private const val KEY_DOT_FALLBACK = "dot_fallback"
+        private const val KEY_AUTO_BOOT = "auto_start_boot"
+        private const val KEY_BIOMETRIC_LOCK = "biometric_lock"
+        private const val KEY_SCREENSHOT_SHIELD = "screenshot_shield"
+        private const val KEY_CAPTIVE_AUTOPAUSE = "captive_autopause"
+        private const val KEY_PROFILE = "network_profile"
+        private const val KEY_SNOOZE_UNTIL = "snooze_until_ms"
+        private const val KEY_DUAL_LINK_DL = "dual_link_download"
+        private const val KEY_EXTRA_PRO_FEEDS = "extra_pro_feeds"
     }
 }

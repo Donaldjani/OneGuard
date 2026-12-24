@@ -8,6 +8,8 @@ import com.oneguard.netsec.data.GuardPreferences
 import com.oneguard.netsec.data.ScanHistoryStore
 import com.oneguard.netsec.data.TrafficLogStore
 import com.oneguard.netsec.security.AlertNotifier
+import com.oneguard.netsec.security.IdsEngine
+import com.oneguard.netsec.security.LinkHealthWatchdog
 
 class OneGuardApp : Application() {
 
@@ -26,6 +28,12 @@ class OneGuardApp : Application() {
     lateinit var alertNotifier: AlertNotifier
         private set
 
+    lateinit var idsEngine: IdsEngine
+        private set
+
+    lateinit var linkWatchdog: LinkHealthWatchdog
+        private set
+
     override fun onCreate() {
         super.onCreate()
         prefs = GuardPreferences(this)
@@ -41,6 +49,8 @@ class OneGuardApp : Application() {
         )
         scanHistoryStore = ScanHistoryStore(prefs)
         alertNotifier = AlertNotifier(this, prefs)
+        idsEngine = IdsEngine()
+        linkWatchdog = LinkHealthWatchdog(this).also { it.start() }
         syncBlocklistFromPrefs()
         createNotificationChannels()
     }
@@ -49,7 +59,8 @@ class OneGuardApp : Application() {
         blocklistEngine.syncConfig(
             customAllow = prefs.customAllowDomains,
             customBlock = prefs.customBlockDomains,
-            enabledCategories = prefs.blockCategories
+            enabledCategories = prefs.blockCategories,
+            aggressiveAdBlock = prefs.aggressiveAdBlock
         )
     }
 

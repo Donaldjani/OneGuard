@@ -9,16 +9,26 @@ import android.os.PowerManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.oneguard.netsec.OneGuardApp
+import com.oneguard.netsec.data.AppDataUsageItem
+import com.oneguard.netsec.data.BleTrackerItem
 import com.oneguard.netsec.data.BlockCategory
 import com.oneguard.netsec.data.BlockDecision
 import com.oneguard.netsec.data.DnsCompareReport
 import com.oneguard.netsec.data.DnsResolver
 import com.oneguard.netsec.data.HeaderAuditReport
+import com.oneguard.netsec.data.IdsAnomaly
 import com.oneguard.netsec.data.InstalledAppInfo
 import com.oneguard.netsec.data.LanDevice
+import com.oneguard.netsec.data.LinkHealthSnapshot
+import com.oneguard.netsec.data.NetworkProfile
+import com.oneguard.netsec.data.PhishingScanReport
 import com.oneguard.netsec.data.PingReport
+import com.oneguard.netsec.data.PrivacyScorecard
 import com.oneguard.netsec.data.PublicIpReport
+import com.oneguard.netsec.data.RouterCheckReport
+import com.oneguard.netsec.data.RuleSource
 import com.oneguard.netsec.data.ScanHistoryEntry
+import com.oneguard.netsec.data.ShieldSelfTestReport
 import com.oneguard.netsec.data.ThemeMode
 import com.oneguard.netsec.data.TlsInspectionReport
 import com.oneguard.netsec.data.TracerouteReport
@@ -29,17 +39,25 @@ import com.oneguard.netsec.data.VpnRuntimeStatus
 import com.oneguard.netsec.data.WhoisReport
 import com.oneguard.netsec.data.WifiAuditReport
 import com.oneguard.netsec.security.AppInventory
+import com.oneguard.netsec.security.AuditReportExporter
+import com.oneguard.netsec.security.BleTrackerScanner
 import com.oneguard.netsec.security.CellularMonitor
 import com.oneguard.netsec.security.CellularSignalSnapshot
+import com.oneguard.netsec.security.DataUsageAuditor
 import com.oneguard.netsec.security.DiagnosticsEngine
+import com.oneguard.netsec.security.EncryptedBackup
 import com.oneguard.netsec.security.LanScanner
 import com.oneguard.netsec.security.MultiStreamDownloadReport
 import com.oneguard.netsec.security.MultiStreamDownloader
 import com.oneguard.netsec.security.MultiStreamSpeedReport
+import com.oneguard.netsec.security.PhishingScanner
 import com.oneguard.netsec.security.ProxyProtocol
 import com.oneguard.netsec.security.ResidentialProxyTestReport
 import com.oneguard.netsec.security.ResidentialProxyTester
+import com.oneguard.netsec.security.ShieldSelfTest
+import com.oneguard.netsec.security.SpeedNotificationService
 import com.oneguard.netsec.security.WifiAuditor
+import com.oneguard.netsec.security.WolAndRouterHelper
 import com.oneguard.netsec.vpn.GuardVpnService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -52,6 +70,15 @@ data class GuardConfigUiState(
     val autoUpdateBlocklist: Boolean = true,
     val aggressiveAdBlock: Boolean = false,
     val blockHttpsSvcbBypass: Boolean = true,
+    val hedgedDohEnabled: Boolean = true,
+    val dotFallbackEnabled: Boolean = true,
+    val autoStartOnBoot: Boolean = false,
+    val biometricLockEnabled: Boolean = false,
+    val screenshotShieldEnabled: Boolean = false,
+    val captiveAutoPauseEnabled: Boolean = true,
+    val dualLinkDownloadEnabled: Boolean = true,
+    val networkProfile: NetworkProfile = NetworkProfile.AUTO,
+    val snoozeUntilMs: Long = 0L,
     val vpnMode: VpnMode = VpnMode.DNS_SHIELD,
     val resolver: DnsResolver = DnsResolver.CLOUDFLARE_SEC,
     val dohEnabled: Boolean = true,
@@ -75,26 +102,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val appInventory = AppInventory(app)
     private val cellularMonitor = CellularMonitor(app)
     private val multiDownloader = MultiStreamDownloader(app)
+    private val dataUsageAuditor = DataUsageAuditor(app)
+    private val bleScanner = BleTrackerScanner(app)
+    private val selfTester = ShieldSelfTest(app, prefs, app.blocklistEngine)
 
     val vpnStatus: StateFlow<VpnRuntimeStatus> = GuardVpnService.status
     val trafficLogs: StateFlow<List<TrafficLogEntry>> = app.trafficLogStore.entries
     val trafficStats: StateFlow<TrafficStats> = app.trafficLogStore.stats
     val scanHistory: StateFlow<List<ScanHistoryEntry>> = app.scanHistoryStore.items
+    val idsAnomalies: StateFlow<List<IdsAnomaly>> = app.idsEngine.anomalies
+    val linkHealth: StateFlow<LinkHealthSnapshot> = app.linkWatchdog.snapshot
+    val speedMeterRunning: StateFlow<Boolean> = SpeedNotificationService.running
 
     private val _config = MutableStateFlow(readConfigState())
     val config: StateFlow<GuardConfigUiState> = _config.asStateFlow()
 
-    // Wi-Fi Auditor state
     private val _wifiReport = MutableStateFlow<WifiAuditReport?>(null)
     val wifiReport: StateFlow<WifiAuditReport?> = _wifiReport.asStateFlow()
     private val _wifiScanning = MutableStateFlow(false)
     val wifiScanning: StateFlow<Boolean> = _wifiScanning.asStateFlow()
 
-    // Cellular Signal Monitor
     private val _cellularSnapshot = MutableStateFlow(cellularMonitor.readSnapshot())
     val cellularSnapshot: StateFlow<CellularSignalSnapshot> = _cellularSnapshot.asStateFlow()
+    private var selectedSimSubId: Int? = null
 
-    // LAN Scanner state
     private val _lanDevices = MutableStateFlow<List<LanDevice>>(emptyList())
     val lanDevices: StateFlow<List<LanDevice>> = _lanDevices.asStateFlow()
     private val _lanScanning = MutableStateFlow(false)
@@ -108,19 +139,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _customPortResult = MutableStateFlow<LanDevice?>(null)
     val customPortResult: StateFlow<LanDevice?> = _customPortResult.asStateFlow()
 
-    // Installed apps
     private val _installedApps = MutableStateFlow<List<InstalledAppInfo>>(emptyList())
     val installedApps: StateFlow<List<InstalledAppInfo>> = _installedApps.asStateFlow()
     private val _appsLoading = MutableStateFlow(false)
     val appsLoading: StateFlow<Boolean> = _appsLoading.asStateFlow()
 
-    // Blocklist update / backup status
     private val _updatingBlocklist = MutableStateFlow(false)
     val updatingBlocklist: StateFlow<Boolean> = _updatingBlocklist.asStateFlow()
     private val _blocklistMessage = MutableStateFlow<String?>(null)
     val blocklistMessage: StateFlow<String?> = _blocklistMessage.asStateFlow()
 
-    // Diagnostics states
     private val _tlsReport = MutableStateFlow<TlsInspectionReport?>(null)
     val tlsReport: StateFlow<TlsInspectionReport?> = _tlsReport.asStateFlow()
     private val _tlsLoading = MutableStateFlow(false)
@@ -143,7 +171,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _multiSpeedReport = MutableStateFlow<MultiStreamSpeedReport?>(null)
     val multiSpeedReport: StateFlow<MultiStreamSpeedReport?> = _multiSpeedReport.asStateFlow()
-
     private val _downloadReport = MutableStateFlow<MultiStreamDownloadReport?>(null)
     val downloadReport: StateFlow<MultiStreamDownloadReport?> = _downloadReport.asStateFlow()
 
@@ -161,6 +188,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _proxyTesting = MutableStateFlow(false)
     val proxyTesting: StateFlow<Boolean> = _proxyTesting.asStateFlow()
 
+    // v1.3.0 Suite states
+    private val _selfTestReport = MutableStateFlow<ShieldSelfTestReport?>(null)
+    val selfTestReport: StateFlow<ShieldSelfTestReport?> = _selfTestReport.asStateFlow()
+    private val _selfTestLoading = MutableStateFlow(false)
+    val selfTestLoading: StateFlow<Boolean> = _selfTestLoading.asStateFlow()
+
+    private val _appUsage = MutableStateFlow<List<AppDataUsageItem>>(emptyList())
+    val appUsage: StateFlow<List<AppDataUsageItem>> = _appUsage.asStateFlow()
+    private val _hasUsageAccess = MutableStateFlow(dataUsageAuditor.hasUsageAccess())
+    val hasUsageAccess: StateFlow<Boolean> = _hasUsageAccess.asStateFlow()
+
+    private val _bleTrackers = MutableStateFlow<List<BleTrackerItem>>(emptyList())
+    val bleTrackers: StateFlow<List<BleTrackerItem>> = _bleTrackers.asStateFlow()
+    private val _bleScanning = MutableStateFlow(false)
+    val bleScanning: StateFlow<Boolean> = _bleScanning.asStateFlow()
+    private val _bleMessage = MutableStateFlow<String?>(null)
+    val bleMessage: StateFlow<String?> = _bleMessage.asStateFlow()
+
+    private val _phishingReport = MutableStateFlow<PhishingScanReport?>(null)
+    val phishingReport: StateFlow<PhishingScanReport?> = _phishingReport.asStateFlow()
+
+    private val _routerReport = MutableStateFlow<RouterCheckReport?>(null)
+    val routerReport: StateFlow<RouterCheckReport?> = _routerReport.asStateFlow()
+    private val _wolMessage = MutableStateFlow<String?>(null)
+    val wolMessage: StateFlow<String?> = _wolMessage.asStateFlow()
+
     private var wifiCallback: ConnectivityManager.NetworkCallback? = null
 
     init {
@@ -175,26 +228,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun registerWifiAutoAuditCallback() {
         val cm = app.getSystemService(ConnectivityManager::class.java) ?: return
-        val req = NetworkRequest.Builder()
-            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-            .build()
+        val req = NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build()
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 runWifiAudit(triggerScan = true, recordHistory = true)
             }
         }
-        try {
-            cm.registerNetworkCallback(req, cb)
-            wifiCallback = cb
-        } catch (_: Exception) {}
+        try { cm.registerNetworkCallback(req, cb); wifiCallback = cb } catch (_: Exception) {}
     }
 
     override fun onCleared() {
         super.onCleared()
         wifiCallback?.let {
-            try {
-                app.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(it)
-            } catch (_: Exception) {}
+            try { app.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(it) } catch (_: Exception) {}
         }
     }
 
@@ -207,6 +253,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             autoUpdateBlocklist = prefs.autoUpdateBlocklist,
             aggressiveAdBlock = prefs.aggressiveAdBlock,
             blockHttpsSvcbBypass = prefs.blockHttpsSvcbBypass,
+            hedgedDohEnabled = prefs.hedgedDohEnabled,
+            dotFallbackEnabled = prefs.dotFallbackEnabled,
+            autoStartOnBoot = prefs.autoStartOnBoot,
+            biometricLockEnabled = prefs.biometricLockEnabled,
+            screenshotShieldEnabled = prefs.screenshotShieldEnabled,
+            captiveAutoPauseEnabled = prefs.captiveAutoPauseEnabled,
+            dualLinkDownloadEnabled = prefs.dualLinkDownloadEnabled,
+            networkProfile = prefs.networkProfile,
+            snoozeUntilMs = prefs.snoozeUntilMs,
             vpnMode = prefs.vpnMode,
             resolver = prefs.dnsResolver,
             dohEnabled = prefs.dohEnabled,
@@ -222,58 +277,74 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshBatteryState() {
+        _hasUsageAccess.value = dataUsageAuditor.hasUsageAccess()
         _config.value = readConfigState()
     }
 
-    fun toggleTheme() {
-        prefs.themeMode = if (prefs.themeMode == ThemeMode.DARK) ThemeMode.LIGHT else ThemeMode.DARK
-        _config.value = readConfigState()
-    }
-
-    fun setAlertsEnabled(enabled: Boolean) {
-        prefs.alertsEnabled = enabled
-        _config.value = readConfigState()
-    }
-
-    fun setAutoUpdateBlocklist(enabled: Boolean) {
-        prefs.autoUpdateBlocklist = enabled
-        _config.value = readConfigState()
-    }
+    fun toggleTheme() { prefs.themeMode = if (prefs.themeMode == ThemeMode.DARK) ThemeMode.LIGHT else ThemeMode.DARK; _config.value = readConfigState() }
+    fun setAlertsEnabled(v: Boolean) { prefs.alertsEnabled = v; _config.value = readConfigState() }
+    fun setAutoUpdateBlocklist(v: Boolean) { prefs.autoUpdateBlocklist = v; _config.value = readConfigState() }
+    fun setBlockHttpsSvcb(v: Boolean) { prefs.blockHttpsSvcbBypass = v; _config.value = readConfigState() }
+    fun setHedgedDoh(v: Boolean) { prefs.hedgedDohEnabled = v; _config.value = readConfigState() }
+    fun setDotFallback(v: Boolean) { prefs.dotFallbackEnabled = v; _config.value = readConfigState() }
+    fun setCaptiveAutoPause(v: Boolean) { prefs.captiveAutoPauseEnabled = v; _config.value = readConfigState() }
+    fun setAutoStartOnBoot(v: Boolean) { prefs.autoStartOnBoot = v; _config.value = readConfigState() }
+    fun setDualLinkDownload(v: Boolean) { prefs.dualLinkDownloadEnabled = v; _config.value = readConfigState() }
+    fun setBiometricLock(v: Boolean) { prefs.biometricLockEnabled = v; _config.value = readConfigState() }
+    fun setScreenshotShield(v: Boolean) { prefs.screenshotShieldEnabled = v; _config.value = readConfigState() }
 
     fun setAggressiveAdBlock(enabled: Boolean) {
         prefs.aggressiveAdBlock = enabled
-        app.blocklistEngine.syncConfig(
-            prefs.customAllowDomains,
-            prefs.customBlockDomains,
-            prefs.blockCategories,
-            enabled
-        )
+        syncEngine()
         _config.value = readConfigState()
         GuardVpnService.reload(app)
     }
 
-    fun setBlockHttpsSvcb(enabled: Boolean) {
-        prefs.blockHttpsSvcbBypass = enabled
+    fun selectNetworkProfile(profile: NetworkProfile) {
+        prefs.networkProfile = profile
+        when (profile) {
+            NetworkProfile.HOME_WIFI -> {
+                prefs.dohEnabled = true; prefs.hedgedDohEnabled = true; prefs.aggressiveAdBlock = false
+            }
+            NetworkProfile.PUBLIC_WIFI -> {
+                prefs.dohEnabled = true; prefs.hedgedDohEnabled = true; prefs.dotFallbackEnabled = true
+                prefs.aggressiveAdBlock = true; prefs.alertsEnabled = true
+            }
+            NetworkProfile.MOBILE_5G -> {
+                prefs.dohEnabled = true; prefs.aggressiveAdBlock = true; prefs.blockHttpsSvcbBypass = true
+            }
+            NetworkProfile.AUTO -> {}
+        }
+        syncEngine()
         _config.value = readConfigState()
+        GuardVpnService.reload(app)
     }
 
-    fun setVpnMode(mode: VpnMode) {
-        prefs.vpnMode = mode
+    fun activateLockdownPreset() {
+        prefs.dohEnabled = true
+        prefs.hedgedDohEnabled = true
+        prefs.dotFallbackEnabled = true
+        prefs.aggressiveAdBlock = true
+        prefs.blockHttpsSvcbBypass = true
+        prefs.blockCategories = BlockCategory.entries.toSet()
+        prefs.alertsEnabled = true
+        syncEngine()
         _config.value = readConfigState()
         GuardVpnService.reload(app)
     }
 
-    fun setDnsResolver(resolver: DnsResolver) {
-        prefs.dnsResolver = resolver
+    fun snoozeAdBlockMinutes(minutes: Int) {
+        prefs.snoozeUntilMs = if (minutes <= 0) 0L else System.currentTimeMillis() + minutes * 60_000L
         _config.value = readConfigState()
-        GuardVpnService.reload(app)
     }
 
-    fun setDohEnabled(enabled: Boolean) {
-        prefs.dohEnabled = enabled
-        _config.value = readConfigState()
-        GuardVpnService.reload(app)
+    fun toggleSpeedMeter(enabled: Boolean) {
+        if (enabled) SpeedNotificationService.start(app) else SpeedNotificationService.stop(app)
     }
+
+    fun setVpnMode(mode: VpnMode) { prefs.vpnMode = mode; _config.value = readConfigState(); GuardVpnService.reload(app) }
+    fun setDnsResolver(resolver: DnsResolver) { prefs.dnsResolver = resolver; _config.value = readConfigState(); GuardVpnService.reload(app) }
+    fun setDohEnabled(enabled: Boolean) { prefs.dohEnabled = enabled; _config.value = readConfigState(); GuardVpnService.reload(app) }
 
     fun toggleCategory(category: BlockCategory) {
         val current = prefs.blockCategories.toMutableSet()
@@ -283,30 +354,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _config.value = readConfigState()
     }
 
-    fun addBlockDomain(domain: String) {
-        prefs.addCustomBlock(domain)
-        syncEngine()
-        _config.value = readConfigState()
-    }
-
-    fun removeBlockDomain(domain: String) {
-        prefs.removeCustomBlock(domain)
-        syncEngine()
-        _config.value = readConfigState()
-    }
-
-    fun addAllowDomain(domain: String) {
-        prefs.addCustomAllow(domain)
-        syncEngine()
-        _config.value = readConfigState()
-    }
-
-    fun removeAllowDomain(domain: String) {
-        prefs.removeCustomAllow(domain)
-        syncEngine()
-        _config.value = readConfigState()
-    }
-
+    fun addBlockDomain(domain: String) { prefs.addCustomBlock(domain); syncEngine(); _config.value = readConfigState() }
+    fun removeBlockDomain(domain: String) { prefs.removeCustomBlock(domain); syncEngine(); _config.value = readConfigState() }
+    fun addAllowDomain(domain: String) { prefs.addCustomAllow(domain); syncEngine(); _config.value = readConfigState() }
+    fun removeAllowDomain(domain: String) { prefs.removeCustomAllow(domain); syncEngine(); _config.value = readConfigState() }
     fun testDomainRule(domain: String): BlockDecision = app.blocklistEngine.evaluate(domain)
 
     private fun syncEngine() {
@@ -319,16 +370,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun exportBackupJson(): String = prefs.exportBackupJson()
+    fun exportEncryptedBackup(passphrase: String): String = EncryptedBackup.encrypt(prefs.exportBackupJson(), passphrase)
 
     fun importBackupJson(raw: String): Result<String> {
         val res = prefs.importBackupJson(raw)
-        if (res.isSuccess) {
-            syncEngine()
-            _config.value = readConfigState()
-            loadApps()
-            GuardVpnService.reload(app)
-        }
+        if (res.isSuccess) { syncEngine(); _config.value = readConfigState(); loadApps(); GuardVpnService.reload(app) }
         return res
+    }
+
+    fun importEncryptedBackup(blob: String, passphrase: String): Result<String> {
+        val dec = EncryptedBackup.decrypt(blob, passphrase)
+        return dec.fold(
+            onSuccess = { json -> importBackupJson(json) },
+            onFailure = { Result.failure(it) }
+        )
     }
 
     fun toggleAppBlocked(packageName: String, blocked: Boolean) {
@@ -336,13 +391,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _config.value = readConfigState()
         _installedApps.value = _installedApps.value
             .map { if (it.packageName == packageName) it.copy(blocked = blocked) else it }
-            .sortedWith(
-                compareByDescending<InstalledAppInfo> { it.blocked }
-                    .thenBy { it.isSystem }
-                    .thenBy { it.appName.lowercase() }
-            )
+            .sortedWith(compareByDescending<InstalledAppInfo> { it.blocked }.thenBy { it.isSystem }.thenBy { it.appName.lowercase() })
         if (vpnStatus.value.running && vpnStatus.value.mode == VpnMode.APP_FIREWALL) {
-            GuardVpnService.reload(app)
+            if (prefs.blockedPackages.isEmpty()) GuardVpnService.stop(app) else GuardVpnService.reload(app)
         }
     }
 
@@ -355,7 +406,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             res.onSuccess { count ->
                 prefs.communityUpdatedAt = System.currentTimeMillis()
                 prefs.communityDomainCount = count
-                _blocklistMessage.value = "Synced 3 feeds · $count domains active"
+                _blocklistMessage.value = "Synced feeds · $count domains active"
             }.onFailure { err ->
                 _blocklistMessage.value = "Sync failed: ${err.message ?: "offline"}"
             }
@@ -364,26 +415,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun clearTrafficLogs() {
-        app.trafficLogStore.clear()
-    }
-
+    fun clearTrafficLogs() = app.trafficLogStore.clear()
     fun exportLogsCsv(): String = app.trafficLogStore.exportCsv()
+    fun clearScanHistory() = app.scanHistoryStore.clear()
+    fun clearIdsAnomalies() = app.idsEngine.clear()
 
-    fun clearScanHistory() {
-        app.scanHistoryStore.clear()
-    }
-
-    private var selectedSimSubId: Int? = null
-
-    fun selectSim(subscriptionId: Int) {
-        selectedSimSubId = subscriptionId
-        refreshCellular()
-    }
-
-    fun refreshCellular() {
-        _cellularSnapshot.value = cellularMonitor.readSnapshot(selectedSimSubId)
-    }
+    fun selectSim(subscriptionId: Int) { selectedSimSubId = subscriptionId; refreshCellular() }
+    fun refreshCellular() { _cellularSnapshot.value = cellularMonitor.readSnapshot(selectedSimSubId) }
 
     fun runWifiAudit(triggerScan: Boolean = true, recordHistory: Boolean = true) {
         if (_wifiScanning.value) return
@@ -391,6 +429,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _wifiScanning.value = true
             val report = wifiAuditor.runAudit(triggerScan)
             _wifiReport.value = report
+            app.linkWatchdog.refresh(measureGateway = true)
             if (recordHistory && report.connected) {
                 app.scanHistoryStore.addWifiSnapshot(report)
                 app.alertNotifier.evaluateAndNotifyWifi(report)
@@ -403,11 +442,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshSubnetInfo() {
         val ctx = lanScanner.getSubnetContext()
-        _lanSubnetLabel.value = if (ctx != null) {
-            "${ctx.deviceIp}/${ctx.prefixLength}" + (ctx.gatewayIp?.let { " · GW $it" } ?: "")
-        } else {
-            "Connect to Wi-Fi to scan local network"
-        }
+        _lanSubnetLabel.value = if (ctx != null) "${ctx.deviceIp}/${ctx.prefixLength}" + (ctx.gatewayIp?.let { " · GW $it" } ?: "") else "Connect to Wi-Fi to scan local network"
     }
 
     fun scanLan() {
@@ -416,17 +451,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _lanScanning.value = true
             _lanProgress.value = 0f
             refreshSubnetInfo()
-            val devices = lanScanner.discoverDevices { progress, _ ->
-                _lanProgress.value = progress
-            }
+            val devices = lanScanner.discoverDevices { progress, _ -> _lanProgress.value = progress }
             _lanDevices.value = devices
             val subnet = _lanSubnetLabel.value.substringBefore(" · ")
             if (devices.isNotEmpty()) {
                 app.scanHistoryStore.addLanSnapshot(subnet, devices)
                 val unknown = devices.count { it.isNewUnknown && !it.isTrusted }
-                if (unknown > 0) {
-                    app.alertNotifier.notifyUnknownLanDevices(unknown, subnet)
-                }
+                if (unknown > 0) app.alertNotifier.notifyUnknownLanDevices(unknown, subnet)
             }
             _lanScanning.value = false
             _lanProgress.value = 1f
@@ -438,165 +469,115 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _portScanningIp.value = ip
             val ports = lanScanner.scanPorts(ip)
-            if (isCustom) {
-                _customPortResult.value = LanDevice(
-                    ip = ip,
-                    hostname = "",
-                    deviceHint = "Custom Host Scan",
-                    openPorts = ports
-                )
-            } else {
-                _lanDevices.value = _lanDevices.value.map {
-                    if (it.ip == ip) it.copy(openPorts = ports) else it
-                }
-            }
+            if (isCustom) _customPortResult.value = LanDevice(ip, "", "Custom Host Scan", openPorts = ports)
+            else _lanDevices.value = _lanDevices.value.map { if (it.ip == ip) it.copy(openPorts = ports) else it }
             _portScanningIp.value = null
         }
     }
 
     fun updateDeviceTrustAndLabel(ip: String, label: String, trusted: Boolean) {
         prefs.saveLanDevice(ip, label, trusted)
-        _lanDevices.value = _lanDevices.value.map {
-            if (it.ip == ip) it.copy(customLabel = label, isTrusted = trusted, isNewUnknown = false) else it
-        }
+        _lanDevices.value = _lanDevices.value.map { if (it.ip == ip) it.copy(customLabel = label, isTrusted = trusted, isNewUnknown = false) else it }
     }
 
     fun loadApps() {
         if (_appsLoading.value) return
-        viewModelScope.launch {
-            _appsLoading.value = true
-            _installedApps.value = appInventory.loadNetworkApps(prefs.blockedPackages)
-            _appsLoading.value = false
-        }
+        viewModelScope.launch { _appsLoading.value = true; _installedApps.value = appInventory.loadNetworkApps(prefs.blockedPackages); _appsLoading.value = false }
     }
 
-    fun inspectTls(host: String, port: Int = 443) {
-        viewModelScope.launch {
-            _tlsLoading.value = true
-            _tlsReport.value = diagnostics.inspectTls(host, port)
-            _tlsLoading.value = false
-        }
-    }
-
-    fun runPing(host: String) {
-        if (_pingRunning.value) return
-        viewModelScope.launch {
-            _pingRunning.value = true
-            _pingReport.value = null
-            diagnostics.runPing(host, count = 6) { partial ->
-                _pingReport.value = partial
-            }
-            _pingRunning.value = false
-        }
-    }
-
-    fun runTraceroute(host: String) {
-        if (_tracerouteRunning.value) return
-        viewModelScope.launch {
-            _tracerouteRunning.value = true
-            _tracerouteReport.value = null
-            diagnostics.runTraceroute(host, maxHops = 14) { partial ->
-                _tracerouteReport.value = partial
-            }
-            _tracerouteRunning.value = false
-        }
-    }
-
-    fun compareDns(domain: String) {
-        viewModelScope.launch {
-            _dnsCompareLoading.value = true
-            _dnsCompareReport.value = diagnostics.compareDns(domain)
-            _dnsCompareLoading.value = false
-        }
-    }
-
-    fun runMultiStreamSpeedTest(streams: Int) {
-        if (_multiSpeedReport.value?.running == true) return
-        viewModelScope.launch {
-            multiDownloader.runParallelSpeedTest(streamCount = streams) { report ->
-                _multiSpeedReport.value = report
-            }
-        }
-    }
+    fun inspectTls(host: String, port: Int = 443) { viewModelScope.launch { _tlsLoading.value = true; _tlsReport.value = diagnostics.inspectTls(host, port); _tlsLoading.value = false } }
+    fun runPing(host: String) { if (_pingRunning.value) return; viewModelScope.launch { _pingRunning.value = true; _pingReport.value = null; diagnostics.runPing(host, 6) { _pingReport.value = it }; _pingRunning.value = false } }
+    fun runTraceroute(host: String) { if (_tracerouteRunning.value) return; viewModelScope.launch { _tracerouteRunning.value = true; _tracerouteReport.value = null; diagnostics.runTraceroute(host, 14) { _tracerouteReport.value = it }; _tracerouteRunning.value = false } }
+    fun compareDns(domain: String) { viewModelScope.launch { _dnsCompareLoading.value = true; _dnsCompareReport.value = diagnostics.compareDns(domain); _dnsCompareLoading.value = false } }
+    fun runMultiStreamSpeedTest(streams: Int) { if (_multiSpeedReport.value?.running == true) return; viewModelScope.launch { multiDownloader.runParallelSpeedTest(streams) { _multiSpeedReport.value = it } } }
 
     fun downloadFileMultiStream(url: String, streams: Int, maxMbps: Int = 0) {
         if (_downloadReport.value?.running == true) return
         viewModelScope.launch {
-            multiDownloader.downloadFile(rawUrl = url, requestedStreams = streams, maxMbps = maxMbps) { report ->
-                _downloadReport.value = report
-            }
+            val dual = prefs.dualLinkDownloadEnabled
+            val wifiNet = if (dual) app.linkWatchdog.getWifiNetwork() else null
+            val cellNet = if (dual) app.linkWatchdog.getCellularNetwork() else null
+            multiDownloader.downloadFile(url, streams, maxMbps, wifiNet, cellNet) { _downloadReport.value = it }
         }
     }
 
-    fun checkPublicIp() {
-        viewModelScope.launch {
-            _ipHeaderLoading.value = true
-            _publicIpReport.value = diagnostics.checkPublicIpAndLeak()
-            _ipHeaderLoading.value = false
-        }
-    }
+    fun checkPublicIp() { viewModelScope.launch { _ipHeaderLoading.value = true; _publicIpReport.value = diagnostics.checkPublicIpAndLeak(); _ipHeaderLoading.value = false } }
+    fun auditHeaders(url: String) { viewModelScope.launch { _ipHeaderLoading.value = true; _headerReport.value = diagnostics.auditHttpHeaders(url); _ipHeaderLoading.value = false } }
+    fun lookupWhois(domain: String) { viewModelScope.launch { _ipHeaderLoading.value = true; _whoisReport.value = diagnostics.lookupWhoisRdap(domain); _ipHeaderLoading.value = false } }
 
-    fun auditHeaders(url: String) {
-        viewModelScope.launch {
-            _ipHeaderLoading.value = true
-            _headerReport.value = diagnostics.auditHttpHeaders(url)
-            _ipHeaderLoading.value = false
-        }
-    }
-
-    fun lookupWhois(domain: String) {
-        viewModelScope.launch {
-            _ipHeaderLoading.value = true
-            _whoisReport.value = diagnostics.lookupWhoisRdap(domain)
-            _ipHeaderLoading.value = false
-        }
-    }
-
-    fun testResidentialProxy(
-        protocol: ProxyProtocol,
-        host: String,
-        port: Int,
-        username: String,
-        password: String
-    ) {
+    fun testResidentialProxy(protocol: ProxyProtocol, host: String, port: Int, username: String, password: String) {
         if (_proxyTesting.value) return
-        viewModelScope.launch {
-            _proxyTesting.value = true
-            _proxyTestReport.value = ResidentialProxyTester.testProxy(protocol, host, port, username, password)
-            _proxyTesting.value = false
-        }
+        viewModelScope.launch { _proxyTesting.value = true; _proxyTestReport.value = ResidentialProxyTester.testProxy(protocol, host, port, username, password); _proxyTesting.value = false }
     }
 
     fun checkCurrentExitResidential() {
         if (_proxyTesting.value) return
+        viewModelScope.launch { _proxyTesting.value = true; _proxyTestReport.value = ResidentialProxyTester.checkCurrentExitType(); _proxyTesting.value = false }
+    }
+
+    fun runSelfTest() {
+        if (_selfTestLoading.value) return
+        viewModelScope.launch { _selfTestLoading.value = true; _selfTestReport.value = selfTester.run(); _selfTestLoading.value = false }
+    }
+
+    fun loadAppUsage(days: Int = 7) {
+        _hasUsageAccess.value = dataUsageAuditor.hasUsageAccess()
+        if (!_hasUsageAccess.value) return
+        viewModelScope.launch { _appUsage.value = dataUsageAuditor.loadUsage(days) }
+    }
+
+    fun scanBleTrackers() {
+        if (_bleScanning.value) return
         viewModelScope.launch {
-            _proxyTesting.value = true
-            _proxyTestReport.value = ResidentialProxyTester.checkCurrentExitType()
-            _proxyTesting.value = false
+            _bleScanning.value = true
+            _bleMessage.value = null
+            bleScanner.scanOnce(4500L)
+                .onSuccess { list -> _bleTrackers.value = list; if (list.isEmpty()) _bleMessage.value = "No known tracker beacons detected nearby." }
+                .onFailure { err -> _bleMessage.value = err.message ?: "BLE scan unavailable." }
+            _bleScanning.value = false
         }
     }
+
+    fun scanPhishing(url: String) { viewModelScope.launch { _phishingReport.value = PhishingScanner.scanLink(url, app.blocklistEngine, true) } }
+    fun sendWol(mac: String) { viewModelScope.launch { val r = WolAndRouterHelper.sendWakeOnLan(mac); _wolMessage.value = r.getOrElse { it.message ?: "Failed" } } }
+    fun checkRouter() { viewModelScope.launch { val gw = _wifiReport.value?.gatewayIp ?: "—"; _routerReport.value = WolAndRouterHelper.checkRouterSecurity(gw) } }
+
+    fun computePrivacyScorecard(): PrivacyScorecard {
+        val entries = trafficLogs.value
+        val adHits = entries.count { it.source == RuleSource.BUILTIN_ADS || it.source == RuleSource.COMMUNITY }.toLong()
+        val trackerHits = entries.count { it.source == RuleSource.BUILTIN_TRACKERS }.toLong()
+        val telemetryHits = entries.count { it.source == RuleSource.BUILTIN_TELEMETRY }.toLong()
+        val malwareHits = entries.count { it.source == RuleSource.BUILTIN_MALWARE }.toLong()
+        val score = (100 - ((adHits + trackerHits + telemetryHits) / 4).toInt().coerceAtMost(35) - (malwareHits * 5).toInt().coerceAtMost(25)).coerceIn(0, 100)
+        return PrivacyScorecard(score, trackerHits, telemetryHits, adHits, malwareHits, trafficStats.value.topBlockedDomains)
+    }
+
+    fun exportHtmlAuditReport(): String = AuditReportExporter.buildHtmlReport(
+        overallScore = computeOverallSecurityScore(),
+        wifi = _wifiReport.value,
+        lanDevices = _lanDevices.value,
+        stats = trafficStats.value,
+        privacy = computePrivacyScorecard(),
+        anomalies = idsAnomalies.value,
+        selfTest = _selfTestReport.value
+    )
 
     fun computeOverallSecurityScore(): Int {
         val wifi = _wifiReport.value
         val vpn = vpnStatus.value
         val cfg = _config.value
         var score = 0
-
         score += if (wifi != null) (wifi.safetyScore * 0.45).toInt() else 30
-
         if (vpn.running) {
             score += 28
-            if (vpn.mode == VpnMode.DNS_SHIELD && cfg.dohEnabled) score += 7
-            else if (vpn.mode == VpnMode.APP_FIREWALL) score += 7
+            if (vpn.mode == VpnMode.DNS_SHIELD && cfg.dohEnabled) score += 7 else if (vpn.mode == VpnMode.APP_FIREWALL) score += 7
         } else {
             if (cfg.dohEnabled) score += 10
             if (wifi?.privateDnsMode == "hostname") score += 12
         }
-
         score += if (cfg.batteryUnrestricted) 10 else 4
         val unknownLan = _lanDevices.value.count { it.isNewUnknown && !it.isTrusted }
         score += (10 - (unknownLan * 3)).coerceAtLeast(0)
-
         return score.coerceIn(0, 100)
     }
 }

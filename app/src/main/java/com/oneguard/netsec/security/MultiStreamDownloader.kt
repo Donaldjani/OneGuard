@@ -321,6 +321,8 @@ class MultiStreamDownloader(private val context: Context) {
         rawUrl: String,
         requestedStreams: Int = 4,
         maxMbps: Int = 0,
+        wifiNetwork: android.net.Network? = null,
+        cellularNetwork: android.net.Network? = null,
         onUpdate: (MultiStreamDownloadReport) -> Unit
     ): MultiStreamDownloadReport = withContext(Dispatchers.IO) {
         val urlStr = rawUrl.trim()
@@ -328,6 +330,7 @@ class MultiStreamDownloader(private val context: Context) {
             return@withContext MultiStreamDownloadReport(urlStr, error = "URL must start with http:// or https://")
         }
 
+        val dualLinkActive = wifiNetwork != null && cellularNetwork != null
         val throttle = BandwidthThrottle(maxMbps)
         var contentLen = -1L
         var supportsRanges = false
@@ -338,7 +341,7 @@ class MultiStreamDownloader(private val context: Context) {
                 connectTimeout = 6000
                 readTimeout = 6000
                 instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "OneGuard-MultiStream/1.2")
+                setRequestProperty("User-Agent", "OneGuard-MultiStream/1.3")
             }
             contentLen = headConn.contentLengthLong
             supportsRanges = headConn.getHeaderField("Accept-Ranges")
@@ -398,7 +401,7 @@ class MultiStreamDownloader(private val context: Context) {
                     connectTimeout = 7000
                     readTimeout = 15000
                     instanceFollowRedirects = true
-                    setRequestProperty("User-Agent", "OneGuard-MultiStream/1.2")
+                    setRequestProperty("User-Agent", "OneGuard-MultiStream/1.3")
                 }
                 if (conn.responseCode !in 200..299) {
                     val fail = snapshot(true, "HTTP ${conn.responseCode}")
@@ -445,15 +448,24 @@ class MultiStreamDownloader(private val context: Context) {
                 (0 until useStreams).map { idx ->
                     val rangeStart = idx * chunkSize
                     val rangeEnd = if (idx == useStreams - 1) contentLen - 1 else (rangeStart + chunkSize - 1)
+                    // Alternate chunks across Wi-Fi & active 5G/4G SIM when both radios are up!
+                    val boundNet = if (dualLinkActive) {
+                        if (idx % 2 == 0) wifiNetwork else cellularNetwork
+                    } else null
                     async(Dispatchers.IO) {
                         var conn: HttpURLConnection? = null
                         try {
-                            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                            val opened = try {
+                                if (boundNet != null) boundNet.openConnection(URL(urlStr)) else URL(urlStr).openConnection()
+                            } catch (_: Exception) {
+                                URL(urlStr).openConnection()
+                            }
+                            conn = (opened as HttpURLConnection).apply {
                                 connectTimeout = 7000
                                 readTimeout = 15000
                                 instanceFollowRedirects = true
                                 setRequestProperty("Range", "bytes=$rangeStart-$rangeEnd")
-                                setRequestProperty("User-Agent", "OneGuard-MultiStream/1.2")
+                                setRequestProperty("User-Agent", "OneGuard-MultiStream/1.3")
                             }
                             if (conn.responseCode != HttpURLConnection.HTTP_PARTIAL &&
                                 conn.responseCode != HttpURLConnection.HTTP_OK

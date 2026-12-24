@@ -303,6 +303,8 @@ class GuardVpnService : VpnService() {
         }
     }
 
+    private val dnsCache = DnsCache(maxEntries = 300)
+
     private fun processDnsQuery(
         dnsBytes: ByteArray,
         output: FileOutputStream,
@@ -310,10 +312,32 @@ class GuardVpnService : VpnService() {
     ) {
         val query = PacketParser.parseDnsQuery(dnsBytes, 0, dnsBytes.size) ?: return
         val app = application as OneGuardApp
-        val decision = app.blocklistEngine.evaluate(query.domain)
+        val now = System.currentTimeMillis()
+        val pm = getSystemService(android.os.PowerManager::class.java)
+        val screenOn = pm?.isInteractive ?: true
 
-        // Block HTTPS/SVCB (types 64/65) on blocked OR aggressive mode to prevent ECH/bypass leaks
-        val blockSvcb = app.prefs.blockHttpsSvcbBypass &&
+        // Check temporary snooze or captive portal auto-pause
+        val snoozed = now < app.prefs.snoozeUntilMs
+        val captivePaused = app.prefs.captiveAutoPauseEnabled && app.linkWatchdog.snapshot.value.captivePortal
+
+        val decision = if (snoozed || captivePaused) {
+            com.oneguard.netsec.data.BlockDecision(
+                false,
+                RuleSource.ALLOWED,
+                if (captivePaused) "Captive portal auto-pause" else "Snoozed"
+            )
+        } else {
+            app.blocklistEngine.evaluate(query.domain)
+        }
+
+        // IDS anomaly inspection (bursts, screen-off beacons, DGA domains)
+        val anomaly = app.idsEngine.inspectDns(query.domain, decision.blocked, screenOn)
+        if (anomaly != null && anomaly.level == com.oneguard.netsec.data.RiskLevel.CRITICAL) {
+            app.alertNotifier.notifyIdsAnomaly(anomaly)
+        }
+
+        val blockSvcb = !snoozed && !captivePaused &&
+            app.prefs.blockHttpsSvcbBypass &&
             (query.qType == 64 || query.qType == 65) &&
             (decision.blocked || app.prefs.aggressiveAdBlock)
 
@@ -336,31 +360,59 @@ class GuardVpnService : VpnService() {
             return
         }
 
+        // Fast LRU DNS Cache hit (0ms repeat browsing!)
+        val cached = dnsCache.get(query.domain, query.qType, query.txId, now)
+        if (cached != null) {
+            writeTun(output, wrapResponse(cached.responseBytes))
+            app.trafficLogStore.record(
+                type = TrafficType.DNS,
+                target = query.domain,
+                queryTypeOrProto = query.qTypeLabel(),
+                blocked = false,
+                reason = if (cached.isStale) "Cache (refreshing)" else "Cache hit",
+                source = decision.source,
+                latencyMs = 0,
+                detail = "LRU"
+            )
+            if (!cached.isStale) return
+        }
+
         val resolver = app.prefs.dnsResolver
         val useDoh = app.prefs.dohEnabled
+        val hedged = app.prefs.hedgedDohEnabled
+        val dotFallback = app.prefs.dotFallbackEnabled
+        val alreadyReplied = cached != null
+
         dnsWorkers.execute {
             if (!running.get()) return@execute
             val result = DoHClient.resolve(
                 queryBytes = dnsBytes,
                 resolver = resolver,
                 useDoh = useDoh,
+                hedgedRacing = hedged,
+                dotFallback = dotFallback,
                 protectSocket = { protect(it) },
                 protectDatagram = { protect(it) }
             )
             val upstreamBytes = result.responseBytes
             if (upstreamBytes != null && running.get()) {
-                writeTun(output, wrapResponse(upstreamBytes))
+                dnsCache.put(query.domain, query.qType, upstreamBytes, ttlSeconds = 120L)
+                if (!alreadyReplied) {
+                    writeTun(output, wrapResponse(upstreamBytes))
+                }
             }
-            app.trafficLogStore.record(
-                type = TrafficType.DNS,
-                target = query.domain,
-                queryTypeOrProto = query.qTypeLabel(),
-                blocked = false,
-                reason = if (upstreamBytes != null) resolver.displayName else (result.error ?: "Failed"),
-                source = decision.source,
-                latencyMs = result.latencyMs,
-                detail = result.transport
-            )
+            if (!alreadyReplied) {
+                app.trafficLogStore.record(
+                    type = TrafficType.DNS,
+                    target = query.domain,
+                    queryTypeOrProto = query.qTypeLabel(),
+                    blocked = false,
+                    reason = if (upstreamBytes != null) resolver.displayName else (result.error ?: "Failed"),
+                    source = decision.source,
+                    latencyMs = result.latencyMs,
+                    detail = result.transport
+                )
+            }
         }
     }
 
@@ -388,9 +440,11 @@ class GuardVpnService : VpnService() {
                             )
                         }
                     } else if (shouldLogFirewall("UDP:${ipv4.dstIpStr}:${udp.dstPort}", now)) {
+                        val t = "${ipv4.dstIpStr}:${udp.dstPort}"
+                        app.idsEngine.inspectFirewallDrop(t, "UDP")
                         app.trafficLogStore.record(
                             type = TrafficType.FIREWALL,
-                            target = "${ipv4.dstIpStr}:${udp.dstPort}",
+                            target = t,
                             queryTypeOrProto = "UDP",
                             blocked = true,
                             reason = "App Firewall dropped packet",
@@ -408,6 +462,7 @@ class GuardVpnService : VpnService() {
                     val target = sni ?: "${ipv4.dstIpStr}:${tcp.dstPort}"
                     val proto = if (sni != null) "TLS/443" else "TCP"
                     if (shouldLogFirewall("TCP:$target", now)) {
+                        if (sni == null) app.idsEngine.inspectFirewallDrop(target, "TCP")
                         app.trafficLogStore.record(
                             type = TrafficType.FIREWALL,
                             target = target,

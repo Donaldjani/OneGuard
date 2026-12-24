@@ -60,6 +60,17 @@ class AlertNotifier(
         )
     }
 
+    fun notifyIdsAnomaly(anomaly: com.oneguard.netsec.data.IdsAnomaly) {
+        if (!prefs.alertsEnabled) return
+        sendAlert(
+            key = "ids:${anomaly.target}",
+            id = 2005,
+            title = anomaly.title,
+            body = "${anomaly.target}: ${anomaly.detail}",
+            cooldownMs = 2 * 60_000L
+        )
+    }
+
     private fun sendAlert(
         key: String,
         id: Int,

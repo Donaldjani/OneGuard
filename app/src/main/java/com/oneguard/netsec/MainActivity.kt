@@ -7,33 +7,51 @@ import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import androidx.activity.ComponentActivity
+import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.oneguard.netsec.data.VpnMode
 import com.oneguard.netsec.ui.MainViewModel
@@ -41,6 +59,7 @@ import com.oneguard.netsec.ui.screens.DashboardScreen
 import com.oneguard.netsec.ui.screens.DiagnosticsScreen
 import com.oneguard.netsec.ui.screens.FirewallScreen
 import com.oneguard.netsec.ui.screens.LanScannerScreen
+import com.oneguard.netsec.ui.screens.SuiteScreen
 import com.oneguard.netsec.ui.screens.WifiAuditScreen
 import com.oneguard.netsec.ui.theme.GuardColors
 import com.oneguard.netsec.ui.theme.OneGuardTheme
@@ -48,7 +67,7 @@ import com.oneguard.netsec.vpn.GuardVpnService
 
 private data class NavTab(val label: String, val icon: ImageVector)
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
 
     private val viewModel: MainViewModel by viewModels()
 
@@ -72,13 +91,68 @@ class MainActivity : ComponentActivity() {
         setContent {
             val config by viewModel.config.collectAsStateWithLifecycle()
 
+            // Dynamically apply FLAG_SECURE screenshot shield
+            LaunchedEffect(config.screenshotShieldEnabled) {
+                if (config.screenshotShieldEnabled) {
+                    window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
+
             OneGuardTheme(mode = config.themeMode) {
+                var unlocked by rememberSaveable { mutableStateOf(!config.biometricLockEnabled) }
+                var showSuite by rememberSaveable { mutableStateOf(false) }
                 var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+
+                fun triggerBiometric() {
+                    val mgr = BiometricManager.from(this)
+                    val can = mgr.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL)
+                    if (can != BiometricManager.BIOMETRIC_SUCCESS) {
+                        unlocked = true
+                        return
+                    }
+                    val prompt = BiometricPrompt(
+                        this,
+                        ContextCompat.getMainExecutor(this),
+                        object : BiometricPrompt.AuthenticationCallback() {
+                            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                                unlocked = true
+                            }
+                        }
+                    )
+                    val info = BiometricPrompt.PromptInfo.Builder()
+                        .setTitle("Unlock OneGuard")
+                        .setSubtitle("Verify your fingerprint or device PIN")
+                        .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL)
+                        .build()
+                    prompt.authenticate(info)
+                }
+
+                if (!unlocked && config.biometricLockEnabled) {
+                    LaunchedEffect(Unit) { triggerBiometric() }
+                    Column(
+                        modifier = Modifier.fillMaxSize().background(GuardColors.Background),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Icon(Icons.Rounded.Fingerprint, contentDescription = null, tint = GuardColors.Safe, modifier = Modifier.padding(8.dp))
+                        Text("OneGuard Locked", color = GuardColors.TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(12.dp))
+                        Button(onClick = { triggerBiometric() }, shape = RoundedCornerShape(10.dp), colors = ButtonDefaults.buttonColors(containerColor = GuardColors.Safe, contentColor = GuardColors.Background)) {
+                            Text("Unlock with Biometrics", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    return@OneGuardTheme
+                }
 
                 val vpnStatus by viewModel.vpnStatus.collectAsStateWithLifecycle()
                 val stats by viewModel.trafficStats.collectAsStateWithLifecycle()
                 val logs by viewModel.trafficLogs.collectAsStateWithLifecycle()
                 val scanHistory by viewModel.scanHistory.collectAsStateWithLifecycle()
+                val idsAnomalies by viewModel.idsAnomalies.collectAsStateWithLifecycle()
+                val linkHealth by viewModel.linkHealth.collectAsStateWithLifecycle()
+                val speedMeterRunning by viewModel.speedMeterRunning.collectAsStateWithLifecycle()
                 val wifiReport by viewModel.wifiReport.collectAsStateWithLifecycle()
                 val wifiScanning by viewModel.wifiScanning.collectAsStateWithLifecycle()
                 val cellular by viewModel.cellularSnapshot.collectAsStateWithLifecycle()
@@ -108,28 +182,30 @@ class MainActivity : ComponentActivity() {
                 val headerReport by viewModel.headerReport.collectAsStateWithLifecycle()
                 val whoisReport by viewModel.whoisReport.collectAsStateWithLifecycle()
                 val ipHeaderLoading by viewModel.ipHeaderLoading.collectAsStateWithLifecycle()
+                val selfTestReport by viewModel.selfTestReport.collectAsStateWithLifecycle()
+                val selfTestLoading by viewModel.selfTestLoading.collectAsStateWithLifecycle()
+                val appUsage by viewModel.appUsage.collectAsStateWithLifecycle()
+                val hasUsageAccess by viewModel.hasUsageAccess.collectAsStateWithLifecycle()
+                val bleTrackers by viewModel.bleTrackers.collectAsStateWithLifecycle()
+                val bleScanning by viewModel.bleScanning.collectAsStateWithLifecycle()
+                val bleMessage by viewModel.bleMessage.collectAsStateWithLifecycle()
+                val phishingReport by viewModel.phishingReport.collectAsStateWithLifecycle()
+                val routerReport by viewModel.routerReport.collectAsStateWithLifecycle()
+                val wolMessage by viewModel.wolMessage.collectAsStateWithLifecycle()
 
-                val vpnConsentLauncher = rememberLauncherForActivityResult(
-                    ActivityResultContracts.StartActivityForResult()
-                ) { result ->
-                    if (result.resultCode == RESULT_OK) {
-                        GuardVpnService.start(this)
-                    }
+                val vpnConsentLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+                    if (result.resultCode == RESULT_OK) GuardVpnService.start(this)
                 }
-
-                val notifPermissionLauncher = rememberLauncherForActivityResult(
-                    ActivityResultContracts.RequestPermission()
-                ) {
+                val notifPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
                     val prep = VpnService.prepare(this)
-                    if (prep != null) vpnConsentLauncher.launch(prep)
-                    else GuardVpnService.start(this)
+                    if (prep != null) vpnConsentLauncher.launch(prep) else GuardVpnService.start(this)
                 }
-
-                val locationLauncher = rememberLauncherForActivityResult(
-                    ActivityResultContracts.RequestMultiplePermissions()
-                ) {
+                val locationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
                     viewModel.runWifiAudit(triggerScan = true)
                     viewModel.refreshCellular()
+                }
+                val blePermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+                    viewModel.scanBleTrackers()
                 }
 
                 fun startShieldWithPermissions() {
@@ -137,16 +213,70 @@ class MainActivity : ComponentActivity() {
                         notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                     } else {
                         val prep = VpnService.prepare(this)
-                        if (prep != null) vpnConsentLauncher.launch(prep)
-                        else GuardVpnService.start(this)
+                        if (prep != null) vpnConsentLauncher.launch(prep) else GuardVpnService.start(this)
                     }
                 }
 
                 fun switchModeAndStart(mode: VpnMode) {
                     viewModel.setVpnMode(mode)
-                    if (!vpnStatus.running) {
-                        startShieldWithPermissions()
-                    }
+                    if (!vpnStatus.running) startShieldWithPermissions()
+                }
+
+                if (showSuite) {
+                    SuiteScreen(
+                        config = config,
+                        linkHealth = linkHealth,
+                        privacyScorecard = viewModel.computePrivacyScorecard(),
+                        idsAnomalies = idsAnomalies,
+                        selfTestReport = selfTestReport,
+                        selfTestLoading = selfTestLoading,
+                        appUsage = appUsage,
+                        hasUsageAccess = hasUsageAccess,
+                        bleTrackers = bleTrackers,
+                        bleScanning = bleScanning,
+                        bleMessage = bleMessage,
+                        phishingReport = phishingReport,
+                        routerReport = routerReport,
+                        wolMessage = wolMessage,
+                        speedMeterRunning = speedMeterRunning,
+                        onBack = { showSuite = false },
+                        onRunSelfTest = { viewModel.runSelfTest() },
+                        onSelectProfile = { viewModel.selectNetworkProfile(it) },
+                        onActivateLockdown = {
+                            viewModel.activateLockdownPreset()
+                            switchModeAndStart(VpnMode.DNS_SHIELD)
+                        },
+                        onSnoozeMinutes = { viewModel.snoozeAdBlockMinutes(it) },
+                        onToggleHedgedDoh = { viewModel.setHedgedDoh(it) },
+                        onToggleDotFallback = { viewModel.setDotFallback(it) },
+                        onToggleCaptiveAutoPause = { viewModel.setCaptiveAutoPause(it) },
+                        onToggleAutoBoot = { viewModel.setAutoStartOnBoot(it) },
+                        onToggleDualLinkDl = { viewModel.setDualLinkDownload(it) },
+                        onToggleBiometric = { viewModel.setBiometricLock(it) },
+                        onToggleScreenshotShield = { viewModel.setScreenshotShield(it) },
+                        onToggleSpeedMeter = { viewModel.toggleSpeedMeter(it) },
+                        onOpenVpnSettings = { openSettingsSafe(Settings.ACTION_VPN_SETTINGS) },
+                        onOpenUsageAccess = { openSettingsSafe(Settings.ACTION_USAGE_ACCESS_SETTINGS) },
+                        onLoadUsage = { viewModel.loadAppUsage(it) },
+                        onBlockApp = { pkg -> viewModel.toggleAppBlocked(pkg, true) },
+                        onScanBle = {
+                            val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                arrayOf(Manifest.permission.BLUETOOTH_SCAN)
+                            } else {
+                                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+                            }
+                            blePermLauncher.launch(perms)
+                        },
+                        onScanPhishing = { viewModel.scanPhishing(it) },
+                        onSendWol = { viewModel.sendWol(it) },
+                        onCheckRouter = { viewModel.checkRouter() },
+                        onClearIds = { viewModel.clearIdsAnomalies() },
+                        onExportHtmlReport = { shareText(viewModel.exportHtmlAuditReport(), "text/html", "OneGuard Security Audit Report") },
+                        onExportEncryptedBackup = { pw -> shareText(viewModel.exportEncryptedBackup(pw), "text/plain", "OneGuard Encrypted Backup") },
+                        onImportEncryptedBackup = { blob, pw -> viewModel.importEncryptedBackup(blob, pw) },
+                        onShareWireGuardTemplate = { shareText(it, "text/plain", "WireGuard Bonding Template") }
+                    )
+                    return@OneGuardTheme
                 }
 
                 Scaffold(
@@ -196,6 +326,7 @@ class MainActivity : ComponentActivity() {
                                 onOpenWifiCallingSettings = { openSettingsSafe("android.settings.WIFI_CALLING_SETTINGS") },
                                 onRequestBatteryOptimization = { requestIgnoreBatteryOptimization() },
                                 onOpenAppSettings = { openAppDetails() },
+                                onOpenSuite = { showSuite = true },
                                 onNavigateTab = { selectedTab = it }
                             )
 
@@ -294,41 +425,26 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openSettingsSafe(action: String) {
-        try {
-            startActivity(Intent(action))
-        } catch (_: Exception) {
+        try { startActivity(Intent(action)) } catch (_: Exception) {
             try { startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS)) } catch (_: Exception) {}
         }
     }
 
     private fun requestIgnoreBatteryOptimization() {
         try {
-            startActivity(
-                Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                    data = Uri.parse("package:$packageName")
-                }
-            )
-        } catch (_: Exception) {
-            openAppDetails()
-        }
+            startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply { data = Uri.parse("package:$packageName") })
+        } catch (_: Exception) { openAppDetails() }
     }
 
     private fun openAppDetails() {
         try {
-            startActivity(
-                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                    data = Uri.parse("package:$packageName")
-                }
-            )
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply { data = Uri.parse("package:$packageName") })
         } catch (_: Exception) {}
     }
 
     private fun shareText(content: String, mimeType: String, title: String) {
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = mimeType
-            putExtra(Intent.EXTRA_SUBJECT, title)
-            putExtra(Intent.EXTRA_TEXT, content)
-        }
-        startActivity(Intent.createChooser(intent, title))
+        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+            type = mimeType; putExtra(Intent.EXTRA_SUBJECT, title); putExtra(Intent.EXTRA_TEXT, content)
+        }, title))
     }
 }
