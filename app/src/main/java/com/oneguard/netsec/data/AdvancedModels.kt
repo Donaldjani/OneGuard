@@ -35,6 +35,11 @@ data class LinkHealthSnapshot(
     val statusText: String = "Checking…",
     val statusLevel: RiskLevel = RiskLevel.INFO,
     val captiveAutoPaused: Boolean = false,
+    val wifiInterface: String = "",
+    val wifiDownMbps: Int = 0,
+    val cellularInterface: String = "",
+    val cellularDownMbps: Int = 0,
+    val cellularNote: String = "",
     val outages: List<LinkOutageEvent> = emptyList()
 )
 

@@ -22,6 +22,7 @@ import com.oneguard.netsec.data.RuleSource
 import com.oneguard.netsec.data.TrafficType
 import com.oneguard.netsec.data.VpnMode
 import com.oneguard.netsec.data.VpnRuntimeStatus
+import com.oneguard.netsec.util.ServiceBlackBox
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -40,19 +41,25 @@ class GuardVpnService : VpnService() {
 
     private var vpnInterface: ParcelFileDescriptor? = null
     private val running = AtomicBoolean(false)
+    private var activeSessionFlag: AtomicBoolean? = null
     private var readerThread: Thread? = null
     private var linkWatchJob: Job? = null
-    private val dnsWorkers = Executors.newFixedThreadPool(14)
+    private val dnsWorkers = Executors.newFixedThreadPool(14) { r ->
+        Thread(r, "OneGuard-DNS-Worker").apply { isDaemon = true }
+    }
     private val dnsCache = DnsCache(maxEntries = 300)
     private val writeLock = Any()
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val recentFirewallLogs = HashMap<String, Long>()
     private var foregroundPromoted = false
+    private var lastNotifDualLink: Boolean? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val action = intent?.action ?: "null"
         return try {
             when (intent?.action) {
                 ACTION_STOP -> {
+                    ServiceBlackBox.log(this, "SVC_STOP")
                     stopShield()
                     stopForegroundSafe()
                     stopSelf()
@@ -60,9 +67,10 @@ class GuardVpnService : VpnService() {
                 }
 
                 ACTION_RELOAD, ACTION_START, null -> {
+                    ServiceBlackBox.log(this, "SVC_CMD action=$action sdk=${Build.VERSION.SDK_INT}")
                     val fgOk = startForegroundSafe()
                     if (!fgOk) {
-                        abortWithError("Foreground service could not start — grant Notifications & VPN permission and try again.")
+                        abortWithError("Foreground service blocked by ColorOS/Android — check Notifications & tap Enable Shield again.")
                         return START_NOT_STICKY
                     }
                     startShield()
@@ -72,6 +80,7 @@ class GuardVpnService : VpnService() {
                 else -> START_NOT_STICKY
             }
         } catch (t: Throwable) {
+            ServiceBlackBox.log(this, "SVC_CMD_ERR ${t.javaClass.simpleName}: ${t.message}")
             abortWithError("VPN start error: ${t.javaClass.simpleName}: ${t.message}")
             START_NOT_STICKY
         }
@@ -85,19 +94,23 @@ class GuardVpnService : VpnService() {
                     startForeground(
                         NOTIF_ID,
                         notification,
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
                     )
-                } catch (_: Throwable) {
-                    // Fallback on OEMs with strict systemExempted validation before tunnel establish
+                    ServiceBlackBox.log(this, "SVC_FGS_OK type=specialUse")
+                } catch (e: Throwable) {
+                    ServiceBlackBox.log(this, "SVC_FGS_RETRY ${e.javaClass.simpleName}: ${e.message}")
                     startForeground(NOTIF_ID, notification)
+                    ServiceBlackBox.log(this, "SVC_FGS_OK type=default")
                 }
             } else {
                 startForeground(NOTIF_ID, notification)
+                ServiceBlackBox.log(this, "SVC_FGS_OK legacy")
             }
             foregroundPromoted = true
             true
         } catch (t: Throwable) {
             foregroundPromoted = false
+            ServiceBlackBox.log(this, "SVC_FGS_FAIL ${t.javaClass.simpleName}: ${t.message}")
             _status.value = _status.value.copy(
                 running = false,
                 lastError = "FGS error: ${t.javaClass.simpleName}: ${t.message}"
@@ -116,6 +129,7 @@ class GuardVpnService : VpnService() {
     }
 
     private fun abortWithError(message: String) {
+        ServiceBlackBox.log(this, "SVC_ABORT $message")
         val app = application as? OneGuardApp
         _status.value = VpnRuntimeStatus(
             running = false,
@@ -202,71 +216,43 @@ class GuardVpnService : VpnService() {
         val blockedPkgs = app.prefs.blockedPackages.filter { it != packageName }
 
         try {
-            val builder = Builder()
-                .setSession("OneGuard ${mode.label}")
-                .setMtu(1500)
-                .addAddress(VPN_CLIENT_IP, 32)
-                .setBlocking(true)
-
-            when (mode) {
-                VpnMode.DNS_SHIELD -> {
-                    builder.addDnsServer(VPN_DNS_IP)
-                    builder.addRoute(VPN_DNS_IP, 32)
-                    // Add IPv6 virtual DNS safely (fallback to IPv4-only if ColorOS kernel rejects ULA route)
-                    try {
-                        builder.addAddress(VPN_CLIENT_IP6, 128)
-                        builder.addDnsServer(VPN_DNS_IP6)
-                        builder.addRoute(VPN_DNS_IP6, 128)
-                    } catch (_: Throwable) {}
-                    try {
-                        builder.addDisallowedApplication(packageName)
-                    } catch (_: PackageManager.NameNotFoundException) {}
+            if (mode == VpnMode.APP_FIREWALL) {
+                if (blockedPkgs.isEmpty()) {
+                    abortWithError("Select at least 1 app in Firewall → Apps to block first.")
+                    return
                 }
-
-                VpnMode.APP_FIREWALL -> {
-                    if (blockedPkgs.isEmpty()) {
-                        abortWithError("Select at least 1 app in Firewall → Apps to block first.")
-                        return
-                    }
-                    var addedAny = false
-                    blockedPkgs.forEach { pkg ->
-                        try {
-                            builder.addAllowedApplication(pkg)
-                            addedAny = true
-                        } catch (_: PackageManager.NameNotFoundException) {}
-                    }
-                    if (!addedAny) {
-                        abortWithError("None of the selected apps are currently installed.")
-                        return
-                    }
-                    builder.addRoute("0.0.0.0", 0)
+                val anyInstalled = blockedPkgs.any { pkg ->
                     try {
-                        builder.addAddress(VPN_CLIENT_IP6, 128)
-                        builder.addRoute("::", 0)
-                        builder.addDnsServer(VPN_DNS_IP6)
-                    } catch (_: Throwable) {}
-                    builder.addDnsServer(VPN_DNS_IP)
+                        packageManager.getPackageInfo(pkg, 0)
+                        true
+                    } catch (_: Throwable) {
+                        false
+                    }
+                }
+                if (!anyInstalled) {
+                    abortWithError("None of the selected apps are currently installed.")
+                    return
                 }
             }
 
-            // Declare both Wi-Fi + active Cellular networks as underlying VPN transports (API 33+ on Builder)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                val nets = buildUnderlyingNetworksArray(app)
-                if (nets != null) {
-                    try {
-                        builder.setUnderlyingNetworks(nets)
-                    } catch (_: Throwable) {}
-                }
+            // Try IPv4+IPv6 first; if ColorOS kernel rejects IPv6 ULA route on establish(), retry IPv4-only!
+            val pfd = try {
+                buildVpnInterface(app, mode, blockedPkgs, includeIpv6 = true).establish()
+            } catch (e: Throwable) {
+                ServiceBlackBox.log(this, "SVC_ESTAB_IPV4_RETRY ${e.javaClass.simpleName}: ${e.message}")
+                buildVpnInterface(app, mode, blockedPkgs, includeIpv6 = false).establish()
             }
 
-            val pfd = builder.establish()
             if (pfd == null) {
                 abortWithError("VPN permission was not granted — tap Enable Shield again to approve.")
                 return
             }
 
+            ServiceBlackBox.log(this, "SVC_ESTAB_OK mode=${mode.name}")
             vpnInterface = pfd
             running.set(true)
+            val sessionFlag = AtomicBoolean(true)
+            activeSessionFlag = sessionFlag
             updateUnderlyingNetworks(app)
 
             _status.value = VpnRuntimeStatus(
@@ -279,25 +265,23 @@ class GuardVpnService : VpnService() {
                 lastError = null
             )
 
-            try {
-                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-                nm?.notify(NOTIF_ID, buildNotification())
-            } catch (_: Throwable) {}
+            refreshNotificationIfNeeded(app, force = true)
 
             // Observe LinkHealthWatchdog changes so Android knows immediately when Wi-Fi or 5G changes
             linkWatchJob?.cancel()
             linkWatchJob = serviceScope.launch {
                 try {
                     app.linkWatchdog.snapshot.collect {
-                        if (running.get()) {
+                        if (running.get() && sessionFlag.get()) {
                             updateUnderlyingNetworks(app)
+                            refreshNotificationIfNeeded(app, force = false)
                         }
                     }
                 } catch (_: Throwable) {}
             }
 
             readerThread = Thread({
-                runPacketLoop(pfd, mode)
+                runPacketLoop(pfd, mode, sessionFlag)
             }, "OneGuard-TUN-Loop").apply {
                 isDaemon = true
                 start()
@@ -305,6 +289,73 @@ class GuardVpnService : VpnService() {
         } catch (t: Throwable) {
             abortWithError("${t.javaClass.simpleName}: ${t.message ?: "Failed to start VPN shield"}")
         }
+    }
+
+    private fun buildVpnInterface(
+        app: OneGuardApp,
+        mode: VpnMode,
+        blockedPkgs: List<String>,
+        includeIpv6: Boolean
+    ): Builder {
+        val builder = Builder()
+            .setSession("OneGuard ${mode.label}")
+            .setMtu(1500)
+            .addAddress(VPN_CLIENT_IP, 32)
+            .setBlocking(true)
+
+        when (mode) {
+            VpnMode.DNS_SHIELD -> {
+                builder.addDnsServer(VPN_DNS_IP)
+                builder.addRoute(VPN_DNS_IP, 32)
+                if (includeIpv6) {
+                    try {
+                        builder.addAddress(VPN_CLIENT_IP6, 128)
+                        builder.addDnsServer(VPN_DNS_IP6)
+                        builder.addRoute(VPN_DNS_IP6, 128)
+                    } catch (_: Throwable) {}
+                }
+                try {
+                    builder.addDisallowedApplication(packageName)
+                } catch (_: PackageManager.NameNotFoundException) {}
+            }
+
+            VpnMode.APP_FIREWALL -> {
+                blockedPkgs.forEach { pkg ->
+                    try {
+                        builder.addAllowedApplication(pkg)
+                    } catch (_: PackageManager.NameNotFoundException) {}
+                }
+                builder.addRoute("0.0.0.0", 0)
+                if (includeIpv6) {
+                    try {
+                        builder.addAddress(VPN_CLIENT_IP6, 128)
+                        builder.addRoute("::", 0)
+                        builder.addDnsServer(VPN_DNS_IP6)
+                    } catch (_: Throwable) {}
+                }
+                builder.addDnsServer(VPN_DNS_IP)
+            }
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val nets = buildUnderlyingNetworksArray(app)
+            if (nets != null) {
+                try {
+                    builder.setUnderlyingNetworks(nets)
+                } catch (_: Throwable) {}
+            }
+        }
+        return builder
+    }
+
+    private fun refreshNotificationIfNeeded(app: OneGuardApp, force: Boolean) {
+        val dual = app.linkWatchdog.getWifiNetwork() != null && app.linkWatchdog.getCellularNetwork() != null
+        if (!force && lastNotifDualLink == dual) return
+        lastNotifDualLink = dual
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.notify(NOTIF_ID, buildNotification())
+        } catch (_: Throwable) {}
     }
 
     private fun buildUnderlyingNetworksArray(app: OneGuardApp): Array<Network>? {
@@ -317,17 +368,19 @@ class GuardVpnService : VpnService() {
     private fun updateUnderlyingNetworks(app: OneGuardApp) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1 && running.get()) {
             try {
-                setUnderlyingNetworks(buildUnderlyingNetworksArray(app))
+                val nets = buildUnderlyingNetworksArray(app)
+                setUnderlyingNetworks(nets)
+                ServiceBlackBox.log(this, "SVC_UNDERLYING count=${nets?.size ?: 0}")
             } catch (_: Throwable) {}
         }
     }
 
-    private fun runPacketLoop(pfd: ParcelFileDescriptor, mode: VpnMode) {
+    private fun runPacketLoop(pfd: ParcelFileDescriptor, mode: VpnMode, sessionFlag: AtomicBoolean) {
         val input = FileInputStream(pfd.fileDescriptor)
         val output = FileOutputStream(pfd.fileDescriptor)
         val buffer = ByteArray(32767)
 
-        while (running.get()) {
+        while (running.get() && sessionFlag.get()) {
             val readLen = try {
                 input.read(buffer)
             } catch (_: Throwable) {
@@ -551,6 +604,9 @@ class GuardVpnService : VpnService() {
 
     private fun stopTunnelOnly() {
         running.set(false)
+        activeSessionFlag?.set(false)
+        activeSessionFlag = null
+        lastNotifDualLink = null
         try { linkWatchJob?.cancel() } catch (_: Throwable) {}
         linkWatchJob = null
         try { vpnInterface?.close() } catch (_: Throwable) {}

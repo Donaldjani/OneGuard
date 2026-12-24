@@ -89,6 +89,7 @@ fun DashboardScreen(
     lastCrash: Pair<Long, String>? = null,
     onShareCrash: (String) -> Unit = {},
     onDismissCrash: () -> Unit = {},
+    onShareDiagnostics: () -> Unit = {},
     onToggleVpn: () -> Unit,
     onSelectMode: (VpnMode) -> Unit,
     onToggleTheme: () -> Unit,
@@ -127,7 +128,7 @@ fun DashboardScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "OneGuard v1.4",
+                        text = "OneGuard v1.5",
                         color = GuardColors.TextPrimary,
                         fontSize = 22.sp,
                         fontWeight = FontWeight.ExtraBold
@@ -263,6 +264,17 @@ fun DashboardScreen(
                         if (!vpnStatus.lastError.isNullOrBlank()) {
                             Spacer(Modifier.height(4.dp))
                             Text(vpnStatus.lastError, color = GuardColors.Critical, fontSize = 11.sp)
+                            Spacer(Modifier.height(4.dp))
+                            OutlinedButton(
+                                onClick = onShareDiagnostics,
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, GuardColors.Critical.copy(alpha = 0.6f)),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Icon(Icons.Rounded.Share, contentDescription = null, tint = GuardColors.Critical, modifier = Modifier.size(12.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Share Diagnostics Log", color = GuardColors.Critical, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
                         Spacer(Modifier.height(10.dp))
                         Button(

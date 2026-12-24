@@ -76,6 +76,7 @@ class MainActivity : FragmentActivity() {
         super.onResume()
         viewModel.refreshBatteryState()
         viewModel.refreshCellular()
+        viewModel.refreshLinkHealth()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -334,6 +335,7 @@ class MainActivity : FragmentActivity() {
                                 lastCrash = lastCrash,
                                 onShareCrash = { shareText(it, "text/plain", "OneGuard Crash Report") },
                                 onDismissCrash = { viewModel.dismissLastCrash() },
+                                onShareDiagnostics = { shareText(viewModel.getDiagnosticReport(), "text/plain", "OneGuard Diagnostics") },
                                 onToggleVpn = {
                                     if (vpnStatus.running) GuardVpnService.stop(this@MainActivity)
                                     else startShieldWithPermissions()

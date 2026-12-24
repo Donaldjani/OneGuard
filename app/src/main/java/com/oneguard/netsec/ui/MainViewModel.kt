@@ -498,16 +498,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _lastCrash.value = null
     }
 
+    fun refreshLinkHealth() {
+        app.linkWatchdog.refresh()
+    }
+
+    fun getDiagnosticReport(): String {
+        val bb = com.oneguard.netsec.util.ServiceBlackBox.dump(app).ifBlank { "(no events recorded yet)" }
+        val lh = app.linkWatchdog.snapshot.value
+        val st = vpnStatus.value
+        return buildString {
+            appendLine("OneGuard v1.5.0 Diagnostics")
+            appendLine("Device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} (SDK ${android.os.Build.VERSION.SDK_INT})")
+            appendLine("VPN: running=${st.running}, mode=${st.mode.name}, lastError=${st.lastError ?: "none"}")
+            appendLine("Links: wifi=${lh.wifiAvailable}(${lh.wifiInterface} ${lh.wifiDownMbps}M) cell=${lh.cellularAvailable}(${lh.cellularInterface} ${lh.cellularDownMbps}M)")
+            appendLine("--- Service Black-Box Log ---")
+            appendLine(bb)
+        }
+    }
+
     fun runMultiStreamSpeedTest(streams: Int) {
         if (_multiSpeedReport.value?.running == true) return
         viewModelScope.launch {
             val dual = prefs.dualLinkDownloadEnabled
-            val wifiNet = if (dual) app.linkWatchdog.getWifiNetwork() else null
-            val cellNet = if (dual) app.linkWatchdog.getCellularNetwork() else null
+            val (wifiNet, cellNet) = if (dual) app.linkWatchdog.awaitDualLinks(2400L) else (null to null)
+            val snap = app.linkWatchdog.snapshot.value
             multiDownloader.runParallelSpeedTest(
                 streamCount = streams,
                 wifiNetwork = wifiNet,
-                cellularNetwork = cellNet
+                cellularNetwork = cellNet,
+                wifiIface = snap.wifiInterface,
+                cellIface = snap.cellularInterface
             ) { _multiSpeedReport.value = it }
         }
     }
@@ -516,9 +536,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_downloadReport.value?.running == true) return
         viewModelScope.launch {
             val dual = prefs.dualLinkDownloadEnabled
-            val wifiNet = if (dual) app.linkWatchdog.getWifiNetwork() else null
-            val cellNet = if (dual) app.linkWatchdog.getCellularNetwork() else null
-            multiDownloader.downloadFile(url, streams, maxMbps, wifiNet, cellNet) { _downloadReport.value = it }
+            val (wifiNet, cellNet) = if (dual) app.linkWatchdog.awaitDualLinks(2400L) else (null to null)
+            val snap = app.linkWatchdog.snapshot.value
+            multiDownloader.downloadFile(
+                rawUrl = url,
+                requestedStreams = streams,
+                maxMbps = maxMbps,
+                wifiNetwork = wifiNet,
+                cellularNetwork = cellNet,
+                wifiIface = snap.wifiInterface,
+                cellIface = snap.cellularInterface
+            ) { _downloadReport.value = it }
         }
     }
 

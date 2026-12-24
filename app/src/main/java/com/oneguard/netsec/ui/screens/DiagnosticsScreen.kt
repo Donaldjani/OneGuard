@@ -226,6 +226,25 @@ private fun MultiStreamSpeedAndDownloadTab(
                     )
                 }
                 Text(
+                    text = buildString {
+                        if (linkHealth.wifiAvailable) {
+                            append("Wi-Fi: ${linkHealth.wifiInterface.ifBlank { "up" }} (~${linkHealth.wifiDownMbps} Mbps est.)")
+                        } else append("Wi-Fi: off")
+                        append("  ·  ")
+                        if (linkHealth.cellularAvailable) {
+                            append("5G/4G: ${linkHealth.cellularInterface.ifBlank { "up" }} (~${linkHealth.cellularDownMbps} Mbps est.)")
+                        } else append("5G/4G: sleeping/off")
+                    },
+                    color = GuardColors.Info,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                if (linkHealth.cellularNote.isNotBlank() && !linkHealth.dualLinkReady) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(linkHealth.cellularNote, color = GuardColors.Warning, fontSize = 9.sp)
+                }
+                Spacer(Modifier.height(2.dp))
+                Text(
                     text = "Hardware note: DSDS phones (OnePlus 11) keep 1 active data SIM + Wi-Fi simultaneously (not both SIMs at once). System-wide bonding across other apps requires an external server (see Pro Suite → OpenMPTCProuter).",
                     color = GuardColors.TextMuted,
                     fontSize = 9.sp,
@@ -295,6 +314,13 @@ private fun MultiStreamSpeedAndDownloadTab(
                                     color = GuardColors.Info,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            if (speedReport.bondingNote.isNotBlank()) {
+                                Text(
+                                    text = speedReport.bondingNote,
+                                    color = if (speedReport.dualLinkBonded) GuardColors.Safe else GuardColors.TextMuted,
+                                    fontSize = 10.sp
                                 )
                             }
                         }
@@ -403,6 +429,12 @@ private fun MultiStreamSpeedAndDownloadTab(
                     )
                     Spacer(Modifier.height(6.dp))
                     KeyValueRow("Throughput", "${"%.1f".format(dlReport.aggregateMbps)} Mbps (${dlReport.streamCount} stream(s))" + if (dlReport.dualLinkBonded) " · Dual-Link" else "")
+                    if (dlReport.wifiMbps > 0.0 || dlReport.cellularMbps > 0.0) {
+                        KeyValueRow("By Radio", "Wi-Fi: ${"%.1f".format(dlReport.wifiMbps)} Mbps · 5G/4G: ${"%.1f".format(dlReport.cellularMbps)} Mbps", GuardColors.Info)
+                    }
+                    if (dlReport.bondingNote.isNotBlank()) {
+                        Text(dlReport.bondingNote, color = if (dlReport.dualLinkBonded) GuardColors.Safe else GuardColors.TextMuted, fontSize = 10.sp)
+                    }
                     KeyValueRow("Downloaded", "${"%.2f".format(dlReport.downloadedBytes / 1_048_576.0)} MB" + if (dlReport.totalBytes > 0) " / ${"%.2f".format(dlReport.totalBytes / 1_048_576.0)} MB" else "")
                     if (dlReport.streams.size > 1) {
                         Spacer(Modifier.height(4.dp))

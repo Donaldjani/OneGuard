@@ -8,6 +8,8 @@ import android.net.NetworkRequest
 import com.oneguard.netsec.data.LinkHealthSnapshot
 import com.oneguard.netsec.data.LinkOutageEvent
 import com.oneguard.netsec.data.RiskLevel
+import com.oneguard.netsec.util.ServiceBlackBox
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -16,10 +18,9 @@ import java.net.InetSocketAddress
 import java.net.Socket
 
 /**
- * Monitors Wi-Fi + Cellular availability simultaneously for:
- * - Captive portal detection & auto-pause signal
- * - Dead-Wi-Fi ("connected, no internet") detection & outage history
- * - Dual-link availability indicator for Wi-Fi + Cellular turbo downloads
+ * Monitors PHYSICAL Wi-Fi + Cellular networks simultaneously using NET_CAPABILITY_NOT_VPN so
+ * Dual-Link bonding always targets the real wlan0 & rmnet_data* radios — never a virtual VPN tunnel.
+ * Also supports waking up a sleeping 5G/4G radio on demand while Wi-Fi is connected.
  */
 class LinkHealthWatchdog(private val context: Context) {
 
@@ -41,34 +42,64 @@ class LinkHealthWatchdog(private val context: Context) {
         try {
             val wCb = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    wifiNetwork = network
+                    if (isPhysicalTransport(manager, network, NetworkCapabilities.TRANSPORT_WIFI)) {
+                        wifiNetwork = network
+                        ServiceBlackBox.log(context, "LINK_WIFI_UP ${ifaceName(manager, network)}")
+                    }
                     refresh()
                 }
                 override fun onLost(network: Network) {
                     if (wifiNetwork == network) wifiNetwork = null
                     recordOutage("Wi-Fi", "Wi-Fi disconnected or dropped", RiskLevel.WARNING)
+                    ServiceBlackBox.log(context, "LINK_WIFI_LOST")
                     refresh()
                 }
                 override fun onCapabilitiesChanged(network: Network, nc: NetworkCapabilities) {
-                    wifiNetwork = network
+                    if (!nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) return
+                    if (nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                        wifiNetwork = network
+                    }
                     refresh()
                 }
             }
             manager.requestNetwork(
-                NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(),
+                NetworkRequest.Builder()
+                    .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    .build(),
                 wCb
             )
             wifiCb = wCb
-        } catch (_: Exception) {}
+        } catch (t: Throwable) {
+            ServiceBlackBox.log(context, "LINK_WIFI_REQ_ERR ${t.javaClass.simpleName}: ${t.message}")
+        }
 
+        requestCellular(manager)
+        refresh()
+    }
+
+    private fun requestCellular(manager: ConnectivityManager) {
         try {
+            cellCb?.let { try { manager.unregisterNetworkCallback(it) } catch (_: Throwable) {} }
             val cCb = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    cellularNetwork = network
+                    if (isPhysicalTransport(manager, network, NetworkCapabilities.TRANSPORT_CELLULAR)) {
+                        cellularNetwork = network
+                        ServiceBlackBox.log(context, "LINK_CELL_UP ${ifaceName(manager, network)}")
+                    }
                     refresh()
                 }
                 override fun onLost(network: Network) {
                     if (cellularNetwork == network) cellularNetwork = null
+                    ServiceBlackBox.log(context, "LINK_CELL_LOST")
+                    refresh()
+                }
+                override fun onCapabilitiesChanged(network: Network, nc: NetworkCapabilities) {
+                    if (!nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) return
+                    if (nc.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {
+                        cellularNetwork = network
+                    }
                     refresh()
                 }
             }
@@ -76,38 +107,137 @@ class LinkHealthWatchdog(private val context: Context) {
                 NetworkRequest.Builder()
                     .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
                     .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
                     .build(),
                 cCb
             )
             cellCb = cCb
-        } catch (_: Exception) {}
-
-        refresh()
+        } catch (t: Throwable) {
+            ServiceBlackBox.log(context, "LINK_CELL_REQ_ERR ${t.javaClass.simpleName}: ${t.message}")
+        }
     }
 
-    fun getWifiNetwork(): Network? = wifiNetwork
-    fun getCellularNetwork(): Network? = cellularNetwork
+    private fun isPhysicalTransport(manager: ConnectivityManager, network: Network, transport: Int): Boolean {
+        return try {
+            val nc = manager.getNetworkCapabilities(network) ?: return false
+            nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) && nc.hasTransport(transport)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun scanPhysicalNetwork(manager: ConnectivityManager, transport: Int): Network? {
+        return try {
+            manager.allNetworks.firstOrNull { net ->
+                val nc = manager.getNetworkCapabilities(net) ?: return@firstOrNull false
+                nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+                    nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    nc.hasTransport(transport)
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun ifaceName(manager: ConnectivityManager, network: Network?): String {
+        if (network == null) return ""
+        return try {
+            manager.getLinkProperties(network)?.interfaceName.orEmpty()
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    fun getWifiNetwork(): Network? {
+        val manager = cm ?: return wifiNetwork
+        val cur = wifiNetwork
+        if (cur != null && isPhysicalTransport(manager, cur, NetworkCapabilities.TRANSPORT_WIFI)) return cur
+        return scanPhysicalNetwork(manager, NetworkCapabilities.TRANSPORT_WIFI)?.also { wifiNetwork = it }
+    }
+
+    fun getCellularNetwork(): Network? {
+        val manager = cm ?: return cellularNetwork
+        val cur = cellularNetwork
+        if (cur != null && isPhysicalTransport(manager, cur, NetworkCapabilities.TRANSPORT_CELLULAR)) return cur
+        return scanPhysicalNetwork(manager, NetworkCapabilities.TRANSPORT_CELLULAR)?.also { cellularNetwork = it }
+    }
+
+    /**
+     * Actively wakes up a sleeping 5G/4G radio on OnePlus 11 while Wi-Fi is connected and waits
+     * briefly for both physical Network handles to become usable before Dual-Link tests/downloads.
+     */
+    suspend fun awaitDualLinks(timeoutMs: Long = 2600L): Pair<Network?, Network?> {
+        val manager = cm ?: return null to null
+        var w = getWifiNetwork()
+        var c = getCellularNetwork()
+        if (w != null && c != null) return w to c
+
+        ServiceBlackBox.log(context, "LINK_WAKE_START wifi=${w != null} cell=${c != null}")
+        if (c == null) requestCellular(manager)
+        if (w == null && wifiCb == null) start()
+
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            w = getWifiNetwork()
+            c = getCellularNetwork()
+            if (w != null && c != null) break
+            delay(150L)
+        }
+        refresh()
+        ServiceBlackBox.log(
+            context,
+            "LINK_WAKE_DONE wifi=${ifaceName(manager, w).ifBlank { "none" }} cell=${ifaceName(manager, c).ifBlank { "none" }}"
+        )
+        return w to c
+    }
 
     fun refresh(measureGateway: Boolean = false): LinkHealthSnapshot {
         val manager = cm ?: return _snapshot.value
-        val active = manager.activeNetwork
-        val caps = active?.let { manager.getNetworkCapabilities(it) }
-        val isWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
-        val isCell = caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
-        val validated = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
-        val captive = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) == true
-        val wifiReady = wifiNetwork != null || isWifi
-        val cellReady = cellularNetwork != null || isCell
+        val active = try { manager.activeNetwork } catch (_: Throwable) { null }
+        val activeCaps = try { active?.let { manager.getNetworkCapabilities(it) } } catch (_: Throwable) { null }
+
+        val wNet = getWifiNetwork()
+        val cNet = getCellularNetwork()
+        val wCaps = try { wNet?.let { manager.getNetworkCapabilities(it) } } catch (_: Throwable) { null }
+        val cCaps = try { cNet?.let { manager.getNetworkCapabilities(it) } } catch (_: Throwable) { null }
+
+        val isWifiActive = activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        val isCellActive = activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+        val validated = activeCaps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true ||
+            wCaps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true ||
+            cCaps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+        val captive = activeCaps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) == true ||
+            wCaps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) == true
+
+        val wifiReady = wNet != null
+        val cellReady = cNet != null
+        val wifiIface = ifaceName(manager, wNet)
+        val cellIface = ifaceName(manager, cNet)
+        val wifiDownMbps = ((wCaps?.linkDownstreamBandwidthKbps ?: 0) / 1000).coerceAtLeast(0)
+        val cellDownMbps = ((cCaps?.linkDownstreamBandwidthKbps ?: 0) / 1000).coerceAtLeast(0)
+
+        val cellNote = when {
+            cellReady && cellIface.isNotBlank() -> "5G/4G live on $cellIface (~${cellDownMbps} Mbps est.)"
+            cellReady -> "5G/4G radio live & ready"
+            wifiReady -> "Mobile Data is off or sleeping — turn ON Mobile Data to bond Wi-Fi + 5G/4G"
+            else -> "No cellular data network detected"
+        }
 
         var gwRtt: Double? = null
-        if (measureGateway && isWifi) {
-            val gw = manager.getLinkProperties(active)?.routes
-                ?.firstOrNull { it.isDefaultRoute && it.gateway is Inet4Address }
-                ?.gateway?.hostAddress
+        if (measureGateway && wNet != null) {
+            val gw = try {
+                manager.getLinkProperties(wNet)?.routes
+                    ?.firstOrNull { it.isDefaultRoute && it.gateway is Inet4Address }
+                    ?.gateway?.hostAddress
+            } catch (_: Throwable) { null }
             if (!gw.isNullOrBlank()) {
                 val start = System.nanoTime()
                 gwRtt = try {
-                    Socket().use { s -> s.connect(InetSocketAddress(gw, 80), 400) }
+                    Socket().use { s ->
+                        try { wNet.bindSocket(s) } catch (_: Throwable) {}
+                        s.connect(InetSocketAddress(gw, 80), 400)
+                    }
                     (System.nanoTime() - start) / 1_000_000.0
                 } catch (_: Exception) {
                     null
@@ -116,29 +246,31 @@ class LinkHealthWatchdog(private val context: Context) {
         }
 
         val (statusText, statusLevel) = when {
-            active == null -> "Offline — no active network" to RiskLevel.CRITICAL
+            !wifiReady && !cellReady && active == null -> "Offline — no active network" to RiskLevel.CRITICAL
             captive -> "Captive portal login needed — DNS auto-pause ready" to RiskLevel.WARNING
-            !validated && isWifi -> "Dead Wi-Fi? Connected without validated internet" to RiskLevel.CRITICAL
-            wifiReady && cellReady -> "Dual-Link Ready (Wi-Fi + Cellular both up!)" to RiskLevel.SAFE
+            !validated && isWifiActive && !cellReady -> "Dead Wi-Fi? Connected without validated internet" to RiskLevel.CRITICAL
+            wifiReady && cellReady -> "Dual-Link Active ($wifiIface + $cellIface)" to RiskLevel.SAFE
             validated -> "Healthy · Validated" to RiskLevel.SAFE
             else -> "Connecting…" to RiskLevel.INFO
         }
 
-        if (!validated && isWifi && !captive) {
+        if (!validated && isWifiActive && !captive && !cellReady) {
             recordOutage("Wi-Fi", "Connected without internet validation", RiskLevel.CRITICAL)
         }
 
         val transport = when {
-            isWifi && cellReady -> "Wi-Fi (+ 5G/4G standby)"
-            isWifi -> "Wi-Fi"
-            isCell -> "Cellular (5G/4G)"
-            active != null -> "Other"
+            wifiReady && cellReady -> "Wi-Fi + 5G/4G ($wifiIface + $cellIface)"
+            wifiReady -> "Wi-Fi ($wifiIface)"
+            cellReady -> "Cellular ($cellIface)"
+            isWifiActive -> "Wi-Fi"
+            isCellActive -> "Cellular (5G/4G)"
+            active != null -> "VPN / Other"
             else -> "None"
         }
 
         val snap = synchronized(lock) {
             LinkHealthSnapshot(
-                connected = active != null,
+                connected = active != null || wifiReady || cellReady,
                 activeTransport = transport,
                 validated = validated,
                 captivePortal = captive,
@@ -149,6 +281,11 @@ class LinkHealthWatchdog(private val context: Context) {
                 statusText = statusText,
                 statusLevel = statusLevel,
                 captiveAutoPaused = captive,
+                wifiInterface = wifiIface,
+                wifiDownMbps = wifiDownMbps,
+                cellularInterface = cellIface,
+                cellularDownMbps = cellDownMbps,
+                cellularNote = cellNote,
                 outages = outages.toList()
             )
         }

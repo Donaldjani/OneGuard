@@ -26,7 +26,9 @@ import javax.net.ssl.SSLSocketFactory
  */
 object DoHClient {
 
-    private val hedgePool = Executors.newCachedThreadPool()
+    private val hedgePool = Executors.newFixedThreadPool(8) { r ->
+        Thread(r, "OneGuard-DoH-Race").apply { isDaemon = true }
+    }
 
     data class ForwardResult(
         val responseBytes: ByteArray?,
@@ -87,17 +89,24 @@ object DoHClient {
         val finishedCount = java.util.concurrent.atomic.AtomicInteger(0)
 
         for (r in listOf(primary, secondary)) {
-            hedgePool.execute {
-                val res = resolveOverDohRaw(queryBytes, r, protectSocket)
-                if (res != null && winner.compareAndSet(null, res to r)) {
-                    done.countDown()
+            try {
+                hedgePool.execute {
+                    try {
+                        val res = resolveOverDohRaw(queryBytes, r, protectSocket)
+                        if (res != null && winner.compareAndSet(null, res to r)) {
+                            done.countDown()
+                        }
+                    } finally {
+                        if (finishedCount.incrementAndGet() == 2) {
+                            done.countDown()
+                        }
+                    }
                 }
-                if (finishedCount.incrementAndGet() == 2) {
-                    done.countDown()
-                }
+            } catch (_: Throwable) {
+                if (finishedCount.incrementAndGet() == 2) done.countDown()
             }
         }
-        try { done.await(3600L, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) {}
+        try { done.await(3200L, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) {}
         return winner.get()
     }
 
@@ -114,13 +123,15 @@ object DoHClient {
             val path = url.path.ifEmpty { "/dns-query" }
 
             rawSocket = Socket()
-            protectSocket(rawSocket)
-            rawSocket.soTimeout = 3000
-            rawSocket.connect(InetSocketAddress(resolver.ip, 443), 2600)
+            if (!protectSocket(rawSocket)) {
+                return null
+            }
+            rawSocket.soTimeout = 2800
+            rawSocket.connect(InetSocketAddress(resolver.ip, 443), 2400)
 
             val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
             sslSocket = factory.createSocket(rawSocket, host, 443, true) as SSLSocket
-            sslSocket.soTimeout = 3000
+            sslSocket.soTimeout = 2800
             val sslParams = SSLParameters().apply {
                 serverNames = listOf(SNIHostName(host))
                 endpointIdentificationAlgorithm = "HTTPS"
@@ -142,7 +153,7 @@ object DoHClient {
             out.write(queryBytes)
             out.flush()
 
-            parseHttpBody(sslSocket.inputStream.readBytes())
+            readHttpDnsBody(sslSocket.inputStream)
         } catch (_: Exception) {
             null
         } finally {
@@ -151,7 +162,56 @@ object DoHClient {
         }
     }
 
-    private fun parseHttpBody(raw: ByteArray): ByteArray? {
+    internal fun readHttpDnsBody(input: java.io.InputStream, maxBytes: Int = 65536): ByteArray? {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(4096)
+        var boundary = -1
+        var expectedLen = -1
+        var isChunked = false
+
+        while (out.size() < maxBytes) {
+            val r = input.read(buf)
+            if (r <= 0) break
+            out.write(buf, 0, r.coerceAtMost(maxBytes - out.size()))
+            val raw = out.toByteArray()
+            if (boundary < 0) {
+                for (i in 0 until raw.size - 3) {
+                    if (raw[i] == 13.toByte() && raw[i + 1] == 10.toByte() &&
+                        raw[i + 2] == 13.toByte() && raw[i + 3] == 10.toByte()
+                    ) {
+                        boundary = i
+                        val hdr = String(raw, 0, boundary, Charsets.US_ASCII)
+                        val statusLine = hdr.lineSequence().firstOrNull() ?: return null
+                        if (!statusLine.contains(" 200")) return null
+                        isChunked = hdr.contains("transfer-encoding: chunked", ignoreCase = true)
+                        hdr.lineSequence().firstOrNull { it.startsWith("content-length:", ignoreCase = true) }
+                            ?.substringAfter(':')
+                            ?.trim()
+                            ?.toIntOrNull()
+                            ?.let { expectedLen = it }
+                        break
+                    }
+                }
+            }
+            if (boundary >= 0) {
+                val bodySize = raw.size - (boundary + 4)
+                if (expectedLen >= 0 && bodySize >= expectedLen) {
+                    val body = raw.copyOfRange(boundary + 4, boundary + 4 + expectedLen)
+                    return if (body.size >= 12) body else null
+                }
+                if (isChunked && raw.size >= boundary + 9) {
+                    val body = raw.copyOfRange(boundary + 4, raw.size)
+                    val tail = String(body, (body.size - 7).coerceAtLeast(0), body.size.coerceAtMost(7), Charsets.US_ASCII)
+                    if (tail.contains("0\r\n\r\n")) {
+                        return decodeChunked(body)
+                    }
+                }
+            }
+        }
+        return parseHttpBody(out.toByteArray())
+    }
+
+    internal fun parseHttpBody(raw: ByteArray): ByteArray? {
         if (raw.isEmpty()) return null
         var boundary = -1
         for (i in 0 until raw.size - 3) {

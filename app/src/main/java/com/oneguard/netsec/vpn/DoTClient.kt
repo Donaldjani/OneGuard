@@ -26,7 +26,7 @@ object DoTClient {
         return try {
             val host = URL(resolver.dohUrl).host
             rawSocket = Socket()
-            protectSocket(rawSocket)
+            if (!protectSocket(rawSocket)) return null
             rawSocket.soTimeout = 3500
             rawSocket.connect(InetSocketAddress(resolver.ip, 853), 3000)
 

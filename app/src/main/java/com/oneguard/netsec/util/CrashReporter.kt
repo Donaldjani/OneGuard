@@ -18,10 +18,17 @@ object CrashReporter {
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             try {
                 val trace = Log.getStackTraceString(throwable)
+                val blackBox = ServiceBlackBox.dump(appCtx).lines().takeLast(12).joinToString("\n")
                 val summary = buildString {
+                    appendLine("Device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} (SDK ${android.os.Build.VERSION.SDK_INT})")
                     appendLine("Thread: ${thread.name}")
                     appendLine("Exception: ${throwable.javaClass.name}: ${throwable.message}")
-                    appendLine(trace.take(3500))
+                    if (blackBox.isNotBlank()) {
+                        appendLine("--- Recent Service Events ---")
+                        appendLine(blackBox)
+                    }
+                    appendLine("--- Stack Trace ---")
+                    appendLine(trace.take(3000))
                 }
                 appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                     .edit()
