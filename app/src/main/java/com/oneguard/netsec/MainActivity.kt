@@ -2,6 +2,7 @@ package com.oneguard.netsec
 
 import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
@@ -106,27 +107,31 @@ class MainActivity : FragmentActivity() {
                 var selectedTab by rememberSaveable { mutableIntStateOf(0) }
 
                 fun triggerBiometric() {
-                    val mgr = BiometricManager.from(this)
-                    val can = mgr.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL)
-                    if (can != BiometricManager.BIOMETRIC_SUCCESS) {
-                        unlocked = true
-                        return
-                    }
-                    val prompt = BiometricPrompt(
-                        this,
-                        ContextCompat.getMainExecutor(this),
-                        object : BiometricPrompt.AuthenticationCallback() {
-                            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                                unlocked = true
-                            }
+                    try {
+                        val mgr = BiometricManager.from(this)
+                        val can = mgr.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL)
+                        if (can != BiometricManager.BIOMETRIC_SUCCESS) {
+                            unlocked = true
+                            return
                         }
-                    )
-                    val info = BiometricPrompt.PromptInfo.Builder()
-                        .setTitle("Unlock OneGuard")
-                        .setSubtitle("Verify your fingerprint or device PIN")
-                        .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL)
-                        .build()
-                    prompt.authenticate(info)
+                        val prompt = BiometricPrompt(
+                            this,
+                            ContextCompat.getMainExecutor(this),
+                            object : BiometricPrompt.AuthenticationCallback() {
+                                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                                    unlocked = true
+                                }
+                            }
+                        )
+                        val info = BiometricPrompt.PromptInfo.Builder()
+                            .setTitle("Unlock OneGuard")
+                            .setSubtitle("Verify your fingerprint or device PIN")
+                            .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL)
+                            .build()
+                        prompt.authenticate(info)
+                    } catch (_: Throwable) {
+                        unlocked = true
+                    }
                 }
 
                 if (!unlocked && config.biometricLockEnabled) {
@@ -153,6 +158,7 @@ class MainActivity : FragmentActivity() {
                 val idsAnomalies by viewModel.idsAnomalies.collectAsStateWithLifecycle()
                 val linkHealth by viewModel.linkHealth.collectAsStateWithLifecycle()
                 val speedMeterRunning by viewModel.speedMeterRunning.collectAsStateWithLifecycle()
+                val lastCrash by viewModel.lastCrash.collectAsStateWithLifecycle()
                 val wifiReport by viewModel.wifiReport.collectAsStateWithLifecycle()
                 val wifiScanning by viewModel.wifiScanning.collectAsStateWithLifecycle()
                 val cellular by viewModel.cellularSnapshot.collectAsStateWithLifecycle()
@@ -196,9 +202,18 @@ class MainActivity : FragmentActivity() {
                 val vpnConsentLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
                     if (result.resultCode == RESULT_OK) GuardVpnService.start(this)
                 }
+
+                fun launchVpnSafely() {
+                    try {
+                        val prep = VpnService.prepare(this)
+                        if (prep != null) vpnConsentLauncher.launch(prep) else GuardVpnService.start(this)
+                    } catch (_: Throwable) {
+                        GuardVpnService.start(this)
+                    }
+                }
+
                 val notifPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-                    val prep = VpnService.prepare(this)
-                    if (prep != null) vpnConsentLauncher.launch(prep) else GuardVpnService.start(this)
+                    launchVpnSafely()
                 }
                 val locationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
                     viewModel.runWifiAudit(triggerScan = true)
@@ -209,11 +224,16 @@ class MainActivity : FragmentActivity() {
                 }
 
                 fun startShieldWithPermissions() {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        try {
+                            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } catch (_: Throwable) {
+                            launchVpnSafely()
+                        }
                     } else {
-                        val prep = VpnService.prepare(this)
-                        if (prep != null) vpnConsentLauncher.launch(prep) else GuardVpnService.start(this)
+                        launchVpnSafely()
                     }
                 }
 
@@ -311,6 +331,9 @@ class MainActivity : FragmentActivity() {
                                 wifiReport = wifiReport,
                                 cellular = cellular,
                                 lanDevices = lanDevices,
+                                lastCrash = lastCrash,
+                                onShareCrash = { shareText(it, "text/plain", "OneGuard Crash Report") },
+                                onDismissCrash = { viewModel.dismissLastCrash() },
                                 onToggleVpn = {
                                     if (vpnStatus.running) GuardVpnService.stop(this@MainActivity)
                                     else startShieldWithPermissions()
@@ -405,6 +428,9 @@ class MainActivity : FragmentActivity() {
                                 headerReport = headerReport,
                                 whoisReport = whoisReport,
                                 ipHeaderLoading = ipHeaderLoading,
+                                linkHealth = linkHealth,
+                                dualLinkEnabled = config.dualLinkDownloadEnabled,
+                                onToggleDualLink = { viewModel.setDualLinkDownload(it) },
                                 onInspectTls = { host, port -> viewModel.inspectTls(host, port) },
                                 onRunPing = { host -> viewModel.runPing(host) },
                                 onRunTraceroute = { host -> viewModel.runTraceroute(host) },

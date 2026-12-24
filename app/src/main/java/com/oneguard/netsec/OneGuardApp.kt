@@ -36,6 +36,7 @@ class OneGuardApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        com.oneguard.netsec.util.CrashReporter.install(this)
         prefs = GuardPreferences(this)
         blocklistEngine = BlocklistEngine(this)
         trafficLogStore = TrafficLogStore(
@@ -50,7 +51,9 @@ class OneGuardApp : Application() {
         scanHistoryStore = ScanHistoryStore(prefs)
         alertNotifier = AlertNotifier(this, prefs)
         idsEngine = IdsEngine()
-        linkWatchdog = LinkHealthWatchdog(this).also { it.start() }
+        linkWatchdog = LinkHealthWatchdog(this).also {
+            try { it.start() } catch (_: Throwable) {}
+        }
         syncBlocklistFromPrefs()
         createNotificationChannels()
     }

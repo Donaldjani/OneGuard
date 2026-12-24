@@ -35,43 +35,61 @@ class SpeedNotificationService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            _running.value = false
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
-            return START_NOT_STICKY
-        }
-
-        _running.value = true
-        val initial = buildNotif("Measuring…", "Live throughput meter active")
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(NOTIF_ID, initial, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-        } else {
-            startForeground(NOTIF_ID, initial)
-        }
-
-        scope.launch {
-            var prevRx = TrafficStats.getTotalRxBytes().coerceAtLeast(0L)
-            var prevTx = TrafficStats.getTotalTxBytes().coerceAtLeast(0L)
-            val nm = getSystemService(NotificationManager::class.java)
-            while (isActive && _running.value) {
-                delay(1500L)
-                val rx = TrafficStats.getTotalRxBytes().coerceAtLeast(0L)
-                val tx = TrafficStats.getTotalTxBytes().coerceAtLeast(0L)
-                val rxPerSec = ((rx - prevRx).coerceAtLeast(0L)) / 1.5
-                val txPerSec = ((tx - prevTx).coerceAtLeast(0L)) / 1.5
-                prevRx = rx
-                prevTx = tx
-                nm?.notify(
-                    NOTIF_ID,
-                    buildNotif(
-                        "↓ ${formatRate(rxPerSec)}   ↑ ${formatRate(txPerSec)}",
-                        "OneGuard live network meter"
-                    )
-                )
+        return try {
+            if (intent?.action == ACTION_STOP) {
+                _running.value = false
+                try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Throwable) {}
+                try { stopSelf() } catch (_: Throwable) {}
+                return START_NOT_STICKY
             }
+
+            _running.value = true
+            val initial = buildNotif("Measuring…", "Live throughput meter active")
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    try {
+                        startForeground(NOTIF_ID, initial, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                    } catch (_: Throwable) {
+                        startForeground(NOTIF_ID, initial)
+                    }
+                } else {
+                    startForeground(NOTIF_ID, initial)
+                }
+            } catch (_: Throwable) {
+                _running.value = false
+                try { stopSelf() } catch (_: Throwable) {}
+                return START_NOT_STICKY
+            }
+
+            scope.launch {
+                var prevRx = TrafficStats.getTotalRxBytes().coerceAtLeast(0L)
+                var prevTx = TrafficStats.getTotalTxBytes().coerceAtLeast(0L)
+                val nm = getSystemService(NotificationManager::class.java)
+                while (isActive && _running.value) {
+                    delay(1500L)
+                    val rx = TrafficStats.getTotalRxBytes().coerceAtLeast(0L)
+                    val tx = TrafficStats.getTotalTxBytes().coerceAtLeast(0L)
+                    val rxPerSec = ((rx - prevRx).coerceAtLeast(0L)) / 1.5
+                    val txPerSec = ((tx - prevTx).coerceAtLeast(0L)) / 1.5
+                    prevRx = rx
+                    prevTx = tx
+                    try {
+                        nm?.notify(
+                            NOTIF_ID,
+                            buildNotif(
+                                "↓ ${formatRate(rxPerSec)}   ↑ ${formatRate(txPerSec)}",
+                                "OneGuard live network meter"
+                            )
+                        )
+                    } catch (_: Throwable) {}
+                }
+            }
+            START_STICKY
+        } catch (_: Throwable) {
+            _running.value = false
+            try { stopSelf() } catch (_: Throwable) {}
+            START_NOT_STICKY
         }
-        return START_STICKY
     }
 
     private fun buildNotif(title: String, body: String): Notification {
@@ -113,11 +131,23 @@ class SpeedNotificationService : Service() {
         val running: StateFlow<Boolean> = _running.asStateFlow()
 
         fun start(context: Context) {
-            context.startForegroundService(Intent(context, SpeedNotificationService::class.java))
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(Intent(context, SpeedNotificationService::class.java))
+                } else {
+                    context.startService(Intent(context, SpeedNotificationService::class.java))
+                }
+            } catch (_: Throwable) {
+                _running.value = false
+            }
         }
 
         fun stop(context: Context) {
-            context.startService(Intent(context, SpeedNotificationService::class.java).apply { action = ACTION_STOP })
+            try {
+                context.startService(Intent(context, SpeedNotificationService::class.java).apply { action = ACTION_STOP })
+            } catch (_: Throwable) {
+                _running.value = false
+            }
         }
     }
 }

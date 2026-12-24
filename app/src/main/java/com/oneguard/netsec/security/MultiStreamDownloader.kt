@@ -1,6 +1,7 @@
 package com.oneguard.netsec.security
 
 import android.content.Context
+import android.net.Network
 import android.os.Environment
 import com.oneguard.netsec.data.DnsResolver
 import com.oneguard.netsec.vpn.DoHClient
@@ -27,13 +28,17 @@ data class StreamProgress(
     val streamIndex: Int,
     val downloadedBytes: Long,
     val totalBytes: Long,
-    val mbps: Double
+    val mbps: Double,
+    val interfaceLabel: String = "Default"
 )
 
 data class MultiStreamSpeedReport(
     val running: Boolean = false,
     val success: Boolean = false,
     val streamCount: Int = 4,
+    val dualLinkBonded: Boolean = false,
+    val wifiMbps: Double = 0.0,
+    val cellularMbps: Double = 0.0,
     val aggregateMbps: Double = 0.0,
     val peakMbps: Double = 0.0,
     val latencyMs: Double = -1.0,
@@ -50,6 +55,7 @@ data class MultiStreamDownloadReport(
     val running: Boolean = false,
     val success: Boolean = false,
     val streamCount: Int = 1,
+    val dualLinkBonded: Boolean = false,
     val rangeSupported: Boolean = false,
     val totalBytes: Long = 0L,
     val downloadedBytes: Long = 0L,
@@ -61,18 +67,19 @@ data class MultiStreamDownloadReport(
 )
 
 /**
- * High-throughput parallel download engine with resilient DNS resolution:
- * - Pre-resolves endpoints ONCE via system DNS, falling back to direct-IP Cloudflare DoH
- *   (fixes "Unable to resolve host" errors when an ISP or VPN tunnel flakes on DNS).
- * - Multi-endpoint fallback: Cloudflare Speed -> Hetzner Ashburn -> Tele2/OVH.
- * - Multi-stream Range file downloader with automatic single-stream fallback.
+ * True Wi-Fi + active Cellular (5G/4G) dual-link multi-stream speed test & file downloader.
+ * - Alternates concurrent TLS streams across BOTH Network objects using network.bindSocket()
+ *   AND per-network DNS lookup (network.getByName()) so traffic genuinely flows over both radios.
+ * - Falls back automatically to the default network if only one radio is available or binding fails.
+ *
+ * Note: DSDS hardware (OnePlus 11) allows 1 active cellular data SIM + Wi-Fi simultaneously.
  */
 class MultiStreamDownloader(private val context: Context) {
 
     private data class SpeedEndpoint(
         val label: String,
         val host: String,
-        val pathTemplate: String, // %BYTES%, %STREAM%
+        val pathTemplate: String,
         val fallbackIps: List<String> = emptyList()
     )
 
@@ -97,33 +104,34 @@ class MultiStreamDownloader(private val context: Context) {
         )
     )
 
-    private fun resolveHostResilient(host: String, fallbackIps: List<String>): Pair<String?, String> {
-        // 1. Try system DNS first
+    private fun resolveHostOnNetwork(host: String, fallbackIps: List<String>, network: Network?): String? {
+        if (network != null) {
+            try {
+                val ip = network.getByName(host).hostAddress
+                if (!ip.isNullOrBlank()) return ip
+            } catch (_: Exception) {}
+        }
         try {
             val ip = InetAddress.getByName(host).hostAddress
-            if (!ip.isNullOrBlank()) return ip to "System DNS"
+            if (!ip.isNullOrBlank()) return ip
         } catch (_: Exception) {}
-
-        // 2. Try encrypted DoH JSON lookup
         try {
             val (ips, _) = DoHClient.queryDohJson(DnsResolver.CLOUDFLARE, host, "A")
             val first = ips.firstOrNull { it.isNotBlank() }
-            if (first != null) return first to "DoH"
+            if (first != null) return first
         } catch (_: Exception) {}
-
-        // 3. Static anycast fallback IPs (for Cloudflare Edge)
-        if (fallbackIps.isNotEmpty()) {
-            return fallbackIps.first() to "Direct IP"
-        }
-        return null to "Failed"
+        return fallbackIps.firstOrNull()
     }
 
-    private fun measureTcpLatency(ip: String, port: Int = 443): Double {
+    private fun measureTcpLatency(ip: String, port: Int, network: Network?): Double {
         var best = Double.MAX_VALUE
         repeat(2) {
             val start = System.nanoTime()
             try {
-                Socket().use { s -> s.connect(InetSocketAddress(ip, port), 3000) }
+                Socket().use { s ->
+                    if (network != null) try { network.bindSocket(s) } catch (_: Exception) {}
+                    s.connect(InetSocketAddress(ip, port), 3000)
+                }
                 val ms = (System.nanoTime() - start) / 1_000_000.0
                 if (ms < best) best = ms
             } catch (_: Exception) {}
@@ -134,40 +142,52 @@ class MultiStreamDownloader(private val context: Context) {
     suspend fun runParallelSpeedTest(
         streamCount: Int = 4,
         bytesPerStream: Int = 3_500_000,
+        wifiNetwork: Network? = null,
+        cellularNetwork: Network? = null,
         onUpdate: (MultiStreamSpeedReport) -> Unit
     ): MultiStreamSpeedReport = withContext(Dispatchers.IO) {
         val count = streamCount.coerceIn(1, 8)
+        val dualLink = wifiNetwork != null && cellularNetwork != null && count >= 2
         val totalTarget = bytesPerStream.toLong() * count
-        onUpdate(MultiStreamSpeedReport(running = true, streamCount = count, progress = 0.02f))
+        onUpdate(MultiStreamSpeedReport(running = true, streamCount = count, dualLinkBonded = dualLink, progress = 0.02f))
 
-        // Pick first reachable endpoint with resilient DNS resolution
         var chosenEndpoint: SpeedEndpoint? = null
-        var chosenIp: String? = null
+        var defaultIp: String? = null
         var latencyMs = -1.0
         for (ep in speedEndpoints) {
-            val (ip, _) = resolveHostResilient(ep.host, ep.fallbackIps)
+            val ip = resolveHostOnNetwork(ep.host, ep.fallbackIps, wifiNetwork ?: cellularNetwork)
             if (ip != null) {
-                val rtt = measureTcpLatency(ip, 443)
+                val rtt = measureTcpLatency(ip, 443, wifiNetwork ?: cellularNetwork)
                 if (rtt >= 0.0) {
                     chosenEndpoint = ep
-                    chosenIp = ip
+                    defaultIp = ip
                     latencyMs = rtt
                     break
                 }
             }
         }
 
-        if (chosenEndpoint == null || chosenIp == null) {
+        if (chosenEndpoint == null || defaultIp == null) {
             val fail = MultiStreamSpeedReport(
                 running = false,
                 success = false,
                 streamCount = count,
+                dualLinkBonded = dualLink,
                 latencyMs = -1.0,
                 progress = 0f,
-                error = "Could not reach any speed-test server. Check Wi-Fi/5G internet or disable App Firewall if blocking apps."
+                error = "Could not reach any speed-test server. Check Wi-Fi/5G connectivity."
             )
             onUpdate(fail)
             return@withContext fail
+        }
+
+        val streamLabels = Array(count) { idx ->
+            when {
+                dualLink -> if (idx % 2 == 0) "Wi-Fi" else "5G/4G"
+                wifiNetwork != null -> "Wi-Fi"
+                cellularNetwork != null -> "5G/4G"
+                else -> "Default"
+            }
         }
 
         val perStreamBytes = AtomicLongArray(count)
@@ -182,8 +202,10 @@ class MultiStreamDownloader(private val context: Context) {
             val streamList = (0 until count).map { idx ->
                 val b = perStreamBytes.get(idx)
                 val mbps = (b * 8.0) / (elapsedSec * 1_000_000.0)
-                StreamProgress(idx + 1, b, bytesPerStream.toLong(), mbps)
+                StreamProgress(idx + 1, b, bytesPerStream.toLong(), mbps, streamLabels[idx])
             }
+            val wifiMbps = streamList.filter { it.interfaceLabel == "Wi-Fi" }.sumOf { it.mbps }
+            val cellMbps = streamList.filter { it.interfaceLabel == "5G/4G" }.sumOf { it.mbps }
             val sumBytes = streamList.sumOf { it.downloadedBytes }
             val aggMbps = (sumBytes * 8.0) / (elapsedSec * 1_000_000.0)
             if (aggMbps > peakMbps) peakMbps = aggMbps
@@ -197,6 +219,9 @@ class MultiStreamDownloader(private val context: Context) {
                 running = !done,
                 success = success,
                 streamCount = count,
+                dualLinkBonded = dualLink && cellMbps > 0.05 && wifiMbps > 0.05,
+                wifiMbps = wifiMbps,
+                cellularMbps = cellMbps,
                 aggregateMbps = aggMbps,
                 peakMbps = peakMbps,
                 latencyMs = latencyMs,
@@ -212,6 +237,10 @@ class MultiStreamDownloader(private val context: Context) {
         val errors = mutableListOf<String>()
         coroutineScope {
             (0 until count).map { idx ->
+                val boundNet = when {
+                    dualLink -> if (idx % 2 == 0) wifiNetwork else cellularNetwork
+                    else -> wifiNetwork ?: cellularNetwork
+                }
                 async(Dispatchers.IO) {
                     val path = chosenEndpoint.pathTemplate
                         .replace("%BYTES%", bytesPerStream.toString())
@@ -219,10 +248,22 @@ class MultiStreamDownloader(private val context: Context) {
                     var rawSock: Socket? = null
                     var sslSock: SSLSocket? = null
                     try {
-                        // Connect directly to pre-resolved IP with TLS SNI so system DNS glitches never break streams
+                        val targetIp = resolveHostOnNetwork(chosenEndpoint.host, chosenEndpoint.fallbackIps, boundNet) ?: defaultIp
                         rawSock = Socket()
                         rawSock.soTimeout = 10000
-                        rawSock.connect(InetSocketAddress(chosenIp, 443), 5000)
+                        var boundOk = false
+                        if (boundNet != null) {
+                            try {
+                                boundNet.bindSocket(rawSock)
+                                boundOk = true
+                            } catch (_: Exception) {
+                                boundOk = false
+                            }
+                        }
+                        if (!boundOk && dualLink) {
+                            streamLabels[idx] = "Default"
+                        }
+                        rawSock.connect(InetSocketAddress(targetIp, 443), 5000)
 
                         val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
                         sslSock = factory.createSocket(rawSock, chosenEndpoint.host, 443, true) as SSLSocket
@@ -236,14 +277,14 @@ class MultiStreamDownloader(private val context: Context) {
                         val req = (
                             "GET $path HTTP/1.1\r\n" +
                                 "Host: ${chosenEndpoint.host}\r\n" +
-                                "User-Agent: OneGuard-MultiStream/1.2\r\n" +
+                                "User-Agent: OneGuard-DualLink/1.4\r\n" +
                                 "Connection: close\r\n\r\n"
                             ).toByteArray(Charsets.US_ASCII)
                         sslSock.outputStream.write(req)
                         sslSock.outputStream.flush()
 
                         val input = sslSock.inputStream
-                        val buf = ByteArray(32768)
+                        val buf = ByteArray(65536)
                         var headerParsed = false
                         var headerAcc = ByteArray(0)
                         var totalReadThisStream = 0L
@@ -321,8 +362,8 @@ class MultiStreamDownloader(private val context: Context) {
         rawUrl: String,
         requestedStreams: Int = 4,
         maxMbps: Int = 0,
-        wifiNetwork: android.net.Network? = null,
-        cellularNetwork: android.net.Network? = null,
+        wifiNetwork: Network? = null,
+        cellularNetwork: Network? = null,
         onUpdate: (MultiStreamDownloadReport) -> Unit
     ): MultiStreamDownloadReport = withContext(Dispatchers.IO) {
         val urlStr = rawUrl.trim()
@@ -341,7 +382,7 @@ class MultiStreamDownloader(private val context: Context) {
                 connectTimeout = 6000
                 readTimeout = 6000
                 instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "OneGuard-MultiStream/1.3")
+                setRequestProperty("User-Agent", "OneGuard-DualLink/1.4")
             }
             contentLen = headConn.contentLengthLong
             supportsRanges = headConn.getHeaderField("Accept-Ranges")
@@ -357,6 +398,14 @@ class MultiStreamDownloader(private val context: Context) {
         outDir.mkdirs()
         val targetFile = File(outDir, fileName)
 
+        val streamLabels = Array(useStreams) { i ->
+            when {
+                dualLinkActive && useStreams >= 2 -> if (i % 2 == 0) "Wi-Fi" else "5G/4G"
+                wifiNetwork != null -> "Wi-Fi"
+                cellularNetwork != null -> "5G/4G"
+                else -> "Default"
+            }
+        }
         val perStreamBytes = AtomicLongArray(useStreams)
         val startNs = System.nanoTime()
         var lastEmitNs = 0L
@@ -368,7 +417,7 @@ class MultiStreamDownloader(private val context: Context) {
             val streamList = (0 until useStreams).map { i ->
                 val chunkTotal = if (contentLen > 0) contentLen / useStreams else 0L
                 val b = perStreamBytes.get(i)
-                StreamProgress(i + 1, b, chunkTotal, (b * 8.0) / (elapsedSec * 1_000_000.0))
+                StreamProgress(i + 1, b, chunkTotal, (b * 8.0) / (elapsedSec * 1_000_000.0), streamLabels[i])
             }
             val totalDone = streamList.sumOf { it.downloadedBytes }
             val ok = done && err.isBlank()
@@ -383,6 +432,7 @@ class MultiStreamDownloader(private val context: Context) {
                 running = !done,
                 success = ok,
                 streamCount = useStreams,
+                dualLinkBonded = dualLinkActive && useStreams >= 2,
                 rangeSupported = supportsRanges,
                 totalBytes = contentLen.coerceAtLeast(totalDone),
                 downloadedBytes = totalDone,
@@ -401,7 +451,7 @@ class MultiStreamDownloader(private val context: Context) {
                     connectTimeout = 7000
                     readTimeout = 15000
                     instanceFollowRedirects = true
-                    setRequestProperty("User-Agent", "OneGuard-MultiStream/1.3")
+                    setRequestProperty("User-Agent", "OneGuard-DualLink/1.4")
                 }
                 if (conn.responseCode !in 200..299) {
                     val fail = snapshot(true, "HTTP ${conn.responseCode}")
@@ -448,7 +498,6 @@ class MultiStreamDownloader(private val context: Context) {
                 (0 until useStreams).map { idx ->
                     val rangeStart = idx * chunkSize
                     val rangeEnd = if (idx == useStreams - 1) contentLen - 1 else (rangeStart + chunkSize - 1)
-                    // Alternate chunks across Wi-Fi & active 5G/4G SIM when both radios are up!
                     val boundNet = if (dualLinkActive) {
                         if (idx % 2 == 0) wifiNetwork else cellularNetwork
                     } else null
@@ -458,6 +507,7 @@ class MultiStreamDownloader(private val context: Context) {
                             val opened = try {
                                 if (boundNet != null) boundNet.openConnection(URL(urlStr)) else URL(urlStr).openConnection()
                             } catch (_: Exception) {
+                                streamLabels[idx] = "Default"
                                 URL(urlStr).openConnection()
                             }
                             conn = (opened as HttpURLConnection).apply {
@@ -465,7 +515,7 @@ class MultiStreamDownloader(private val context: Context) {
                                 readTimeout = 15000
                                 instanceFollowRedirects = true
                                 setRequestProperty("Range", "bytes=$rangeStart-$rangeEnd")
-                                setRequestProperty("User-Agent", "OneGuard-MultiStream/1.3")
+                                setRequestProperty("User-Agent", "OneGuard-DualLink/1.4")
                             }
                             if (conn.responseCode != HttpURLConnection.HTTP_PARTIAL &&
                                 conn.responseCode != HttpURLConnection.HTTP_OK

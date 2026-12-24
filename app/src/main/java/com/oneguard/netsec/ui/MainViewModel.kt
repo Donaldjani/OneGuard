@@ -58,6 +58,7 @@ import com.oneguard.netsec.security.ShieldSelfTest
 import com.oneguard.netsec.security.SpeedNotificationService
 import com.oneguard.netsec.security.WifiAuditor
 import com.oneguard.netsec.security.WolAndRouterHelper
+import com.oneguard.netsec.util.CrashReporter
 import com.oneguard.netsec.vpn.GuardVpnService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -113,6 +114,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val idsAnomalies: StateFlow<List<IdsAnomaly>> = app.idsEngine.anomalies
     val linkHealth: StateFlow<LinkHealthSnapshot> = app.linkWatchdog.snapshot
     val speedMeterRunning: StateFlow<Boolean> = SpeedNotificationService.running
+
+    private val _lastCrash = MutableStateFlow(CrashReporter.getLastCrash(app))
+    val lastCrash: StateFlow<Pair<Long, String>?> = _lastCrash.asStateFlow()
 
     private val _config = MutableStateFlow(readConfigState())
     val config: StateFlow<GuardConfigUiState> = _config.asStateFlow()
@@ -489,7 +493,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun runPing(host: String) { if (_pingRunning.value) return; viewModelScope.launch { _pingRunning.value = true; _pingReport.value = null; diagnostics.runPing(host, 6) { _pingReport.value = it }; _pingRunning.value = false } }
     fun runTraceroute(host: String) { if (_tracerouteRunning.value) return; viewModelScope.launch { _tracerouteRunning.value = true; _tracerouteReport.value = null; diagnostics.runTraceroute(host, 14) { _tracerouteReport.value = it }; _tracerouteRunning.value = false } }
     fun compareDns(domain: String) { viewModelScope.launch { _dnsCompareLoading.value = true; _dnsCompareReport.value = diagnostics.compareDns(domain); _dnsCompareLoading.value = false } }
-    fun runMultiStreamSpeedTest(streams: Int) { if (_multiSpeedReport.value?.running == true) return; viewModelScope.launch { multiDownloader.runParallelSpeedTest(streams) { _multiSpeedReport.value = it } } }
+    fun dismissLastCrash() {
+        CrashReporter.clear(app)
+        _lastCrash.value = null
+    }
+
+    fun runMultiStreamSpeedTest(streams: Int) {
+        if (_multiSpeedReport.value?.running == true) return
+        viewModelScope.launch {
+            val dual = prefs.dualLinkDownloadEnabled
+            val wifiNet = if (dual) app.linkWatchdog.getWifiNetwork() else null
+            val cellNet = if (dual) app.linkWatchdog.getCellularNetwork() else null
+            multiDownloader.runParallelSpeedTest(
+                streamCount = streams,
+                wifiNetwork = wifiNet,
+                cellularNetwork = cellNet
+            ) { _multiSpeedReport.value = it }
+        }
+    }
 
     fun downloadFileMultiStream(url: String, streams: Int, maxMbps: Int = 0) {
         if (_downloadReport.value?.running == true) return

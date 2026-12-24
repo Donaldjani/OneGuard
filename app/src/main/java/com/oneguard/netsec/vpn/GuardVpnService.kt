@@ -1,25 +1,30 @@
 package com.oneguard.netsec.vpn
 
 import android.app.Notification
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.net.Network
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
-import android.system.OsConstants
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.oneguard.netsec.MainActivity
 import com.oneguard.netsec.OneGuardApp
 import com.oneguard.netsec.R
+import com.oneguard.netsec.data.BlockDecision
+import com.oneguard.netsec.data.RiskLevel
 import com.oneguard.netsec.data.RuleSource
 import com.oneguard.netsec.data.TrafficType
 import com.oneguard.netsec.data.VpnMode
 import com.oneguard.netsec.data.VpnRuntimeStatus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,40 +41,93 @@ class GuardVpnService : VpnService() {
     private var vpnInterface: ParcelFileDescriptor? = null
     private val running = AtomicBoolean(false)
     private var readerThread: Thread? = null
+    private var linkWatchJob: Job? = null
     private val dnsWorkers = Executors.newFixedThreadPool(14)
+    private val dnsCache = DnsCache(maxEntries = 300)
     private val writeLock = Any()
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-
     private val recentFirewallLogs = HashMap<String, Long>()
+    private var foregroundPromoted = false
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_STOP -> {
-                stopShield()
-                stopSelf()
-                return START_NOT_STICKY
-            }
+        return try {
+            when (intent?.action) {
+                ACTION_STOP -> {
+                    stopShield()
+                    stopForegroundSafe()
+                    stopSelf()
+                    START_NOT_STICKY
+                }
 
-            ACTION_RELOAD, ACTION_START, null -> {
-                startForegroundSafe()
-                startShield()
-                return START_STICKY
+                ACTION_RELOAD, ACTION_START, null -> {
+                    val fgOk = startForegroundSafe()
+                    if (!fgOk) {
+                        abortWithError("Foreground service could not start — grant Notifications & VPN permission and try again.")
+                        return START_NOT_STICKY
+                    }
+                    startShield()
+                    START_STICKY
+                }
+
+                else -> START_NOT_STICKY
             }
+        } catch (t: Throwable) {
+            abortWithError("VPN start error: ${t.javaClass.simpleName}: ${t.message}")
+            START_NOT_STICKY
         }
-        return START_NOT_STICKY
     }
 
-    private fun startForegroundSafe() {
+    private fun startForegroundSafe(): Boolean {
         val notification = buildNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                NOTIF_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                try {
+                    startForeground(
+                        NOTIF_ID,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED
+                    )
+                } catch (_: Throwable) {
+                    // Fallback on OEMs with strict systemExempted validation before tunnel establish
+                    startForeground(NOTIF_ID, notification)
+                }
+            } else {
+                startForeground(NOTIF_ID, notification)
+            }
+            foregroundPromoted = true
+            true
+        } catch (t: Throwable) {
+            foregroundPromoted = false
+            _status.value = _status.value.copy(
+                running = false,
+                lastError = "FGS error: ${t.javaClass.simpleName}: ${t.message}"
             )
-        } else {
-            startForeground(NOTIF_ID, notification)
+            false
         }
+    }
+
+    private fun stopForegroundSafe() {
+        if (foregroundPromoted) {
+            try {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } catch (_: Throwable) {}
+            foregroundPromoted = false
+        }
+    }
+
+    private fun abortWithError(message: String) {
+        val app = application as? OneGuardApp
+        _status.value = VpnRuntimeStatus(
+            running = false,
+            mode = app?.prefs?.vpnMode ?: VpnMode.DNS_SHIELD,
+            activeResolver = app?.prefs?.dnsResolver ?: com.oneguard.netsec.data.DnsResolver.CLOUDFLARE_SEC,
+            dohEnabled = app?.prefs?.dohEnabled ?: true,
+            blockedAppsCount = app?.prefs?.blockedPackages?.size ?: 0,
+            lastError = message
+        )
+        stopTunnelOnly()
+        stopForegroundSafe()
+        try { stopSelf() } catch (_: Throwable) {}
     }
 
     private fun buildNotification(): Notification {
@@ -78,30 +136,33 @@ class GuardVpnService : VpnService() {
         val resolver = app.prefs.dnsResolver
         val blockedCount = app.prefs.blockedPackages.size
 
-        val openIntent = Intent(this, MainActivity::class.java)
         val openPending = PendingIntent.getActivity(
             this,
             0,
-            openIntent,
+            Intent(this, MainActivity::class.java).apply { flags = Intent.FLAG_ACTIVITY_SINGLE_TOP },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-
-        val stopIntent = Intent(this, GuardVpnService::class.java).apply { action = ACTION_STOP }
         val stopPending = PendingIntent.getService(
             this,
             1,
-            stopIntent,
+            Intent(this, GuardVpnService::class.java).apply { action = ACTION_STOP },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+
+        val underlyingCount = listOfNotNull(
+            app.linkWatchdog.getWifiNetwork(),
+            app.linkWatchdog.getCellularNetwork()
+        ).size
+        val linkTag = if (underlyingCount >= 2) " · Dual-Link" else ""
 
         val text = when (mode) {
             VpnMode.DNS_SHIELD -> {
                 val enc = if (app.prefs.dohEnabled) "DoH" else "UDP"
                 val agg = if (app.prefs.aggressiveAdBlock) " · Aggressive" else ""
-                "DNS Shield · ${resolver.displayName} ($enc)$agg"
+                "DNS Shield · ${resolver.displayName} ($enc)$agg$linkTag"
             }
             VpnMode.APP_FIREWALL -> {
-                "App Firewall · Blocking $blockedCount app(s)"
+                "App Firewall · Blocking $blockedCount app(s)$linkTag"
             }
         }
 
@@ -110,6 +171,7 @@ class GuardVpnService : VpnService() {
             .setContentTitle("OneGuard Protection Active")
             .setContentText(text)
             .setOngoing(true)
+            .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(openPending)
             .addAction(0, "Stop", stopPending)
@@ -121,15 +183,16 @@ class GuardVpnService : VpnService() {
         val app = application as OneGuardApp
         app.syncBlocklistFromPrefs()
 
-        // Autonomous background blocklist sync when enabled & older than 24h
         if (app.prefs.autoUpdateBlocklist &&
             app.blocklistEngine.shouldAutoRefresh(app.prefs.communityUpdatedAt)
         ) {
             serviceScope.launch {
-                app.blocklistEngine.refreshCommunityList().onSuccess { count ->
-                    app.prefs.communityUpdatedAt = System.currentTimeMillis()
-                    app.prefs.communityDomainCount = count
-                }
+                try {
+                    app.blocklistEngine.refreshCommunityList().onSuccess { count ->
+                        app.prefs.communityUpdatedAt = System.currentTimeMillis()
+                        app.prefs.communityDomainCount = count
+                    }
+                } catch (_: Throwable) {}
             }
         }
 
@@ -147,12 +210,14 @@ class GuardVpnService : VpnService() {
 
             when (mode) {
                 VpnMode.DNS_SHIELD -> {
-                    // Intercept ONLY virtual IPv4 + IPv6 DNS server IPs so regular traffic stays native speed
                     builder.addDnsServer(VPN_DNS_IP)
                     builder.addRoute(VPN_DNS_IP, 32)
-                    builder.addAddress(VPN_CLIENT_IP6, 128)
-                    builder.addDnsServer(VPN_DNS_IP6)
-                    builder.addRoute(VPN_DNS_IP6, 128)
+                    // Add IPv6 virtual DNS safely (fallback to IPv4-only if ColorOS kernel rejects ULA route)
+                    try {
+                        builder.addAddress(VPN_CLIENT_IP6, 128)
+                        builder.addDnsServer(VPN_DNS_IP6)
+                        builder.addRoute(VPN_DNS_IP6, 128)
+                    } catch (_: Throwable) {}
                     try {
                         builder.addDisallowedApplication(packageName)
                     } catch (_: PackageManager.NameNotFoundException) {}
@@ -160,15 +225,7 @@ class GuardVpnService : VpnService() {
 
                 VpnMode.APP_FIREWALL -> {
                     if (blockedPkgs.isEmpty()) {
-                        _status.value = VpnRuntimeStatus(
-                            running = false,
-                            mode = mode,
-                            activeResolver = resolver,
-                            dohEnabled = doh,
-                            blockedAppsCount = 0,
-                            lastError = "Select at least 1 app in Firewall → Apps to block first."
-                        )
-                        stopSelf()
+                        abortWithError("Select at least 1 app in Firewall → Apps to block first.")
                         return
                     }
                     var addedAny = false
@@ -179,41 +236,39 @@ class GuardVpnService : VpnService() {
                         } catch (_: PackageManager.NameNotFoundException) {}
                     }
                     if (!addedAny) {
-                        _status.value = VpnRuntimeStatus(
-                            running = false,
-                            mode = mode,
-                            activeResolver = resolver,
-                            dohEnabled = doh,
-                            blockedAppsCount = 0,
-                            lastError = "None of the selected apps are currently installed."
-                        )
-                        stopSelf()
+                        abortWithError("None of the selected apps are currently installed.")
                         return
                     }
                     builder.addRoute("0.0.0.0", 0)
-                    builder.addAddress(VPN_CLIENT_IP6, 128)
-                    builder.addRoute("::", 0)
+                    try {
+                        builder.addAddress(VPN_CLIENT_IP6, 128)
+                        builder.addRoute("::", 0)
+                        builder.addDnsServer(VPN_DNS_IP6)
+                    } catch (_: Throwable) {}
                     builder.addDnsServer(VPN_DNS_IP)
-                    builder.addDnsServer(VPN_DNS_IP6)
+                }
+            }
+
+            // Declare both Wi-Fi + active Cellular networks as underlying VPN transports (API 33+ on Builder)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val nets = buildUnderlyingNetworksArray(app)
+                if (nets != null) {
+                    try {
+                        builder.setUnderlyingNetworks(nets)
+                    } catch (_: Throwable) {}
                 }
             }
 
             val pfd = builder.establish()
             if (pfd == null) {
-                _status.value = VpnRuntimeStatus(
-                    running = false,
-                    mode = mode,
-                    activeResolver = resolver,
-                    dohEnabled = doh,
-                    blockedAppsCount = blockedPkgs.size,
-                    lastError = "VPN permission was not granted"
-                )
-                stopSelf()
+                abortWithError("VPN permission was not granted — tap Enable Shield again to approve.")
                 return
             }
 
             vpnInterface = pfd
             running.set(true)
+            updateUnderlyingNetworks(app)
+
             _status.value = VpnRuntimeStatus(
                 running = true,
                 mode = mode,
@@ -224,8 +279,22 @@ class GuardVpnService : VpnService() {
                 lastError = null
             )
 
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
-            nm.notify(NOTIF_ID, buildNotification())
+            try {
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                nm?.notify(NOTIF_ID, buildNotification())
+            } catch (_: Throwable) {}
+
+            // Observe LinkHealthWatchdog changes so Android knows immediately when Wi-Fi or 5G changes
+            linkWatchJob?.cancel()
+            linkWatchJob = serviceScope.launch {
+                try {
+                    app.linkWatchdog.snapshot.collect {
+                        if (running.get()) {
+                            updateUnderlyingNetworks(app)
+                        }
+                    }
+                } catch (_: Throwable) {}
+            }
 
             readerThread = Thread({
                 runPacketLoop(pfd, mode)
@@ -233,16 +302,23 @@ class GuardVpnService : VpnService() {
                 isDaemon = true
                 start()
             }
-        } catch (e: Exception) {
-            _status.value = VpnRuntimeStatus(
-                running = false,
-                mode = mode,
-                activeResolver = resolver,
-                dohEnabled = doh,
-                blockedAppsCount = blockedPkgs.size,
-                lastError = e.message ?: "Failed to start VPN shield"
-            )
-            stopSelf()
+        } catch (t: Throwable) {
+            abortWithError("${t.javaClass.simpleName}: ${t.message ?: "Failed to start VPN shield"}")
+        }
+    }
+
+    private fun buildUnderlyingNetworksArray(app: OneGuardApp): Array<Network>? {
+        val list = mutableListOf<Network>()
+        app.linkWatchdog.getWifiNetwork()?.let { list.add(it) }
+        app.linkWatchdog.getCellularNetwork()?.let { list.add(it) }
+        return if (list.isNotEmpty()) list.toTypedArray() else null
+    }
+
+    private fun updateUnderlyingNetworks(app: OneGuardApp) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1 && running.get()) {
+            try {
+                setUnderlyingNetworks(buildUnderlyingNetworksArray(app))
+            } catch (_: Throwable) {}
         }
     }
 
@@ -254,15 +330,21 @@ class GuardVpnService : VpnService() {
         while (running.get()) {
             val readLen = try {
                 input.read(buffer)
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 break
             }
             if (readLen <= 0) continue
 
-            val packetCopy = buffer.copyOfRange(0, readLen)
-            when (mode) {
-                VpnMode.DNS_SHIELD -> handleDnsShieldPacket(packetCopy, readLen, output)
-                VpnMode.APP_FIREWALL -> handleFirewallPacket(packetCopy, readLen)
+            // Never let a single malformed packet kill the entire app process
+            try {
+                val safeLen = readLen.coerceAtMost(buffer.size)
+                val packetCopy = buffer.copyOfRange(0, safeLen)
+                when (mode) {
+                    VpnMode.DNS_SHIELD -> handleDnsShieldPacket(packetCopy, safeLen, output)
+                    VpnMode.APP_FIREWALL -> handleFirewallPacket(packetCopy, safeLen)
+                }
+            } catch (_: Throwable) {
+                // Skip malformed packet safely
             }
         }
     }
@@ -273,37 +355,26 @@ class GuardVpnService : VpnService() {
             if (ipv4.protocol != PacketParser.PROTO_UDP) return
             val udp = PacketParser.parseUdp(packet, ipv4.payloadOffset, ipv4.payloadLength) ?: return
             if (udp.dstPort != 53) return
-            val dnsBytes = packet.copyOfRange(udp.payloadOffset, udp.payloadOffset + udp.payloadLength)
+            val end = (udp.payloadOffset + udp.payloadLength).coerceAtMost(length)
+            if (udp.payloadOffset < 0 || udp.payloadOffset >= end) return
+            val dnsBytes = packet.copyOfRange(udp.payloadOffset, end)
             processDnsQuery(dnsBytes, output) { respDns ->
-                PacketParser.buildIpv4UdpResponse(
-                    srcIp = ipv4.dstIp,
-                    dstIp = ipv4.srcIp,
-                    srcPort = udp.dstPort,
-                    dstPort = udp.srcPort,
-                    payload = respDns
-                )
+                PacketParser.buildIpv4UdpResponse(ipv4.dstIp, ipv4.srcIp, udp.dstPort, udp.srcPort, respDns)
             }
             return
         }
 
-        // Handle IPv6 DNS queries so IPv6-capable networks (Jio/Airtel 5G & dual-stack Wi-Fi) never bypass OneGuard!
         val ipv6 = PacketParser.parseIpv6(packet, length) ?: return
         if (ipv6.nextHeader != PacketParser.PROTO_UDP) return
         val udp = PacketParser.parseUdp(packet, ipv6.payloadOffset, ipv6.payloadLength) ?: return
         if (udp.dstPort != 53) return
-        val dnsBytes = packet.copyOfRange(udp.payloadOffset, udp.payloadOffset + udp.payloadLength)
+        val end = (udp.payloadOffset + udp.payloadLength).coerceAtMost(length)
+        if (udp.payloadOffset < 0 || udp.payloadOffset >= end) return
+        val dnsBytes = packet.copyOfRange(udp.payloadOffset, end)
         processDnsQuery(dnsBytes, output) { respDns ->
-            PacketParser.buildIpv6UdpResponse(
-                srcIp = ipv6.dstIp,
-                dstIp = ipv6.srcIp,
-                srcPort = udp.dstPort,
-                dstPort = udp.srcPort,
-                payload = respDns
-            )
+            PacketParser.buildIpv6UdpResponse(ipv6.dstIp, ipv6.srcIp, udp.dstPort, udp.srcPort, respDns)
         }
     }
-
-    private val dnsCache = DnsCache(maxEntries = 300)
 
     private fun processDnsQuery(
         dnsBytes: ByteArray,
@@ -313,28 +384,24 @@ class GuardVpnService : VpnService() {
         val query = PacketParser.parseDnsQuery(dnsBytes, 0, dnsBytes.size) ?: return
         val app = application as OneGuardApp
         val now = System.currentTimeMillis()
-        val pm = getSystemService(android.os.PowerManager::class.java)
+        val pm = getSystemService(PowerManager::class.java)
         val screenOn = pm?.isInteractive ?: true
 
-        // Check temporary snooze or captive portal auto-pause
         val snoozed = now < app.prefs.snoozeUntilMs
         val captivePaused = app.prefs.captiveAutoPauseEnabled && app.linkWatchdog.snapshot.value.captivePortal
 
         val decision = if (snoozed || captivePaused) {
-            com.oneguard.netsec.data.BlockDecision(
-                false,
-                RuleSource.ALLOWED,
-                if (captivePaused) "Captive portal auto-pause" else "Snoozed"
-            )
+            BlockDecision(false, RuleSource.ALLOWED, if (captivePaused) "Captive portal auto-pause" else "Snoozed")
         } else {
             app.blocklistEngine.evaluate(query.domain)
         }
 
-        // IDS anomaly inspection (bursts, screen-off beacons, DGA domains)
-        val anomaly = app.idsEngine.inspectDns(query.domain, decision.blocked, screenOn)
-        if (anomaly != null && anomaly.level == com.oneguard.netsec.data.RiskLevel.CRITICAL) {
-            app.alertNotifier.notifyIdsAnomaly(anomaly)
-        }
+        try {
+            val anomaly = app.idsEngine.inspectDns(query.domain, decision.blocked, screenOn)
+            if (anomaly != null && anomaly.level == RiskLevel.CRITICAL) {
+                app.alertNotifier.notifyIdsAnomaly(anomaly)
+            }
+        } catch (_: Throwable) {}
 
         val blockSvcb = !snoozed && !captivePaused &&
             app.prefs.blockHttpsSvcbBypass &&
@@ -344,9 +411,7 @@ class GuardVpnService : VpnService() {
         if (decision.blocked || blockSvcb) {
             val respDns = PacketParser.buildBlockedDnsPayload(dnsBytes, query)
             writeTun(output, wrapResponse(respDns))
-            val reason = if (!decision.blocked && blockSvcb) {
-                "Anti-bypass (HTTPS/SVCB blocked)"
-            } else decision.reason
+            val reason = if (!decision.blocked && blockSvcb) "Anti-bypass (HTTPS/SVCB blocked)" else decision.reason
             app.trafficLogStore.record(
                 type = TrafficType.DNS,
                 target = query.domain,
@@ -360,7 +425,6 @@ class GuardVpnService : VpnService() {
             return
         }
 
-        // Fast LRU DNS Cache hit (0ms repeat browsing!)
         val cached = dnsCache.get(query.domain, query.qType, query.txId, now)
         if (cached != null) {
             writeTun(output, wrapResponse(cached.responseBytes))
@@ -383,43 +447,46 @@ class GuardVpnService : VpnService() {
         val dotFallback = app.prefs.dotFallbackEnabled
         val alreadyReplied = cached != null
 
-        dnsWorkers.execute {
-            if (!running.get()) return@execute
-            val result = DoHClient.resolve(
-                queryBytes = dnsBytes,
-                resolver = resolver,
-                useDoh = useDoh,
-                hedgedRacing = hedged,
-                dotFallback = dotFallback,
-                protectSocket = { protect(it) },
-                protectDatagram = { protect(it) }
-            )
-            val upstreamBytes = result.responseBytes
-            if (upstreamBytes != null && running.get()) {
-                dnsCache.put(query.domain, query.qType, upstreamBytes, ttlSeconds = 120L)
-                if (!alreadyReplied) {
-                    writeTun(output, wrapResponse(upstreamBytes))
-                }
+        try {
+            dnsWorkers.execute {
+                try {
+                    if (!running.get()) return@execute
+                    val result = DoHClient.resolve(
+                        queryBytes = dnsBytes,
+                        resolver = resolver,
+                        useDoh = useDoh,
+                        hedgedRacing = hedged,
+                        dotFallback = dotFallback,
+                        protectSocket = { protect(it) },
+                        protectDatagram = { protect(it) }
+                    )
+                    val upstreamBytes = result.responseBytes
+                    if (upstreamBytes != null && running.get()) {
+                        dnsCache.put(query.domain, query.qType, upstreamBytes, ttlSeconds = 120L)
+                        if (!alreadyReplied) {
+                            writeTun(output, wrapResponse(upstreamBytes))
+                        }
+                    }
+                    if (!alreadyReplied) {
+                        app.trafficLogStore.record(
+                            type = TrafficType.DNS,
+                            target = query.domain,
+                            queryTypeOrProto = query.qTypeLabel(),
+                            blocked = false,
+                            reason = if (upstreamBytes != null) resolver.displayName else (result.error ?: "Failed"),
+                            source = decision.source,
+                            latencyMs = result.latencyMs,
+                            detail = result.transport
+                        )
+                    }
+                } catch (_: Throwable) {}
             }
-            if (!alreadyReplied) {
-                app.trafficLogStore.record(
-                    type = TrafficType.DNS,
-                    target = query.domain,
-                    queryTypeOrProto = query.qTypeLabel(),
-                    blocked = false,
-                    reason = if (upstreamBytes != null) resolver.displayName else (result.error ?: "Failed"),
-                    source = decision.source,
-                    latencyMs = result.latencyMs,
-                    detail = result.transport
-                )
-            }
-        }
+        } catch (_: Throwable) {}
     }
 
     private fun handleFirewallPacket(packet: ByteArray, length: Int) {
         val app = application as OneGuardApp
         val now = System.currentTimeMillis()
-
         val ipv4 = PacketParser.parseIpv4(packet, length)
         if (ipv4 != null) {
             when (ipv4.protocol) {
@@ -429,49 +496,22 @@ class GuardVpnService : VpnService() {
                         val query = PacketParser.parseDnsQuery(packet, udp.payloadOffset, udp.payloadLength)
                         val target = query?.domain ?: "${ipv4.dstIpStr}:${udp.dstPort}"
                         if (shouldLogFirewall("UDP:$target", now)) {
-                            app.trafficLogStore.record(
-                                type = TrafficType.FIREWALL,
-                                target = target,
-                                queryTypeOrProto = "UDP/53",
-                                blocked = true,
-                                reason = "App Firewall blocked DNS",
-                                source = RuleSource.CUSTOM_BLOCK,
-                                detail = "Blocked app DNS dropped"
-                            )
+                            app.trafficLogStore.record(TrafficType.FIREWALL, target, "UDP/53", true, "App Firewall blocked DNS", RuleSource.CUSTOM_BLOCK, detail = "Blocked app DNS dropped")
                         }
                     } else if (shouldLogFirewall("UDP:${ipv4.dstIpStr}:${udp.dstPort}", now)) {
                         val t = "${ipv4.dstIpStr}:${udp.dstPort}"
                         app.idsEngine.inspectFirewallDrop(t, "UDP")
-                        app.trafficLogStore.record(
-                            type = TrafficType.FIREWALL,
-                            target = t,
-                            queryTypeOrProto = "UDP",
-                            blocked = true,
-                            reason = "App Firewall dropped packet",
-                            source = RuleSource.CUSTOM_BLOCK,
-                            detail = "${ipv4.totalLength} bytes"
-                        )
+                        app.trafficLogStore.record(TrafficType.FIREWALL, t, "UDP", true, "App Firewall dropped packet", RuleSource.CUSTOM_BLOCK, detail = "${ipv4.totalLength} bytes")
                     }
                 }
-
                 PacketParser.PROTO_TCP -> {
                     val tcp = PacketParser.parseTcp(packet, ipv4.payloadOffset, ipv4.payloadLength) ?: return
-                    val sni = if (tcp.payloadLength > 0) {
-                        PacketParser.extractTlsSni(packet, tcp.payloadOffset, tcp.payloadLength)
-                    } else null
+                    val sni = if (tcp.payloadLength > 0) PacketParser.extractTlsSni(packet, tcp.payloadOffset, tcp.payloadLength) else null
                     val target = sni ?: "${ipv4.dstIpStr}:${tcp.dstPort}"
                     val proto = if (sni != null) "TLS/443" else "TCP"
                     if (shouldLogFirewall("TCP:$target", now)) {
                         if (sni == null) app.idsEngine.inspectFirewallDrop(target, "TCP")
-                        app.trafficLogStore.record(
-                            type = TrafficType.FIREWALL,
-                            target = target,
-                            queryTypeOrProto = proto,
-                            blocked = true,
-                            reason = "App Firewall dropped packet",
-                            source = RuleSource.CUSTOM_BLOCK,
-                            detail = if (sni != null) "SNI intercepted → ${ipv4.dstIpStr}" else "Port ${tcp.dstPort}"
-                        )
+                        app.trafficLogStore.record(TrafficType.FIREWALL, target, proto, true, "App Firewall dropped packet", RuleSource.CUSTOM_BLOCK, detail = if (sni != null) "SNI intercepted → ${ipv4.dstIpStr}" else "Port ${tcp.dstPort}")
                     }
                 }
             }
@@ -487,15 +527,7 @@ class GuardVpnService : VpnService() {
         val port = ipv6.third?.dstPort?.let { ":$it" } ?: ""
         val target = "[${ipv6.second}]$port"
         if (shouldLogFirewall(target, now)) {
-            app.trafficLogStore.record(
-                type = TrafficType.FIREWALL,
-                target = target,
-                queryTypeOrProto = protoName,
-                blocked = true,
-                reason = "App Firewall dropped IPv6",
-                source = RuleSource.CUSTOM_BLOCK,
-                detail = "Dropped locally"
-            )
+            app.trafficLogStore.record(TrafficType.FIREWALL, target, protoName, true, "App Firewall dropped IPv6", RuleSource.CUSTOM_BLOCK, detail = "Dropped locally")
         }
     }
 
@@ -513,45 +545,43 @@ class GuardVpnService : VpnService() {
 
     private fun writeTun(output: FileOutputStream, data: ByteArray) {
         synchronized(writeLock) {
-            try {
-                output.write(data)
-            } catch (_: Exception) {
-                // Interface closed during stop/reload
-            }
+            try { output.write(data) } catch (_: Throwable) {}
         }
     }
 
     private fun stopTunnelOnly() {
         running.set(false)
-        try {
-            vpnInterface?.close()
-        } catch (_: Exception) {}
+        try { linkWatchJob?.cancel() } catch (_: Throwable) {}
+        linkWatchJob = null
+        try { vpnInterface?.close() } catch (_: Throwable) {}
         vpnInterface = null
-        readerThread?.interrupt()
+        try { readerThread?.interrupt() } catch (_: Throwable) {}
         readerThread = null
     }
 
     private fun stopShield() {
         stopTunnelOnly()
-        val app = application as OneGuardApp
+        val app = application as? OneGuardApp
         _status.value = VpnRuntimeStatus(
             running = false,
-            mode = app.prefs.vpnMode,
-            activeResolver = app.prefs.dnsResolver,
-            dohEnabled = app.prefs.dohEnabled,
-            blockedAppsCount = app.prefs.blockedPackages.size
+            mode = app?.prefs?.vpnMode ?: VpnMode.DNS_SHIELD,
+            activeResolver = app?.prefs?.dnsResolver ?: com.oneguard.netsec.data.DnsResolver.CLOUDFLARE_SEC,
+            dohEnabled = app?.prefs?.dohEnabled ?: true,
+            blockedAppsCount = app?.prefs?.blockedPackages?.size ?: 0
         )
     }
 
     override fun onRevoke() {
         stopShield()
+        stopForegroundSafe()
         super.onRevoke()
     }
 
     override fun onDestroy() {
         stopShield()
-        dnsWorkers.shutdownNow()
-        serviceScope.cancel()
+        stopForegroundSafe()
+        try { dnsWorkers.shutdownNow() } catch (_: Throwable) {}
+        try { serviceScope.cancel() } catch (_: Throwable) {}
         super.onDestroy()
     }
 
@@ -570,20 +600,37 @@ class GuardVpnService : VpnService() {
         val status: StateFlow<VpnRuntimeStatus> = _status.asStateFlow()
 
         fun start(context: Context) {
-            val intent = Intent(context, GuardVpnService::class.java).apply { action = ACTION_START }
-            context.startForegroundService(intent)
+            try {
+                val intent = Intent(context, GuardVpnService::class.java).apply { action = ACTION_START }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (t: Throwable) {
+                _status.value = _status.value.copy(
+                    running = false,
+                    lastError = "Unable to start VPN service: ${t.javaClass.simpleName}: ${t.message}"
+                )
+            }
         }
 
         fun reload(context: Context) {
             if (_status.value.running) {
-                val intent = Intent(context, GuardVpnService::class.java).apply { action = ACTION_RELOAD }
-                context.startForegroundService(intent)
+                try {
+                    val intent = Intent(context, GuardVpnService::class.java).apply { action = ACTION_RELOAD }
+                    context.startForegroundService(intent)
+                } catch (_: Throwable) {}
             }
         }
 
         fun stop(context: Context) {
-            val intent = Intent(context, GuardVpnService::class.java).apply { action = ACTION_STOP }
-            context.startService(intent)
+            try {
+                val intent = Intent(context, GuardVpnService::class.java).apply { action = ACTION_STOP }
+                context.startService(intent)
+            } catch (_: Throwable) {
+                _status.value = _status.value.copy(running = false)
+            }
         }
     }
 }

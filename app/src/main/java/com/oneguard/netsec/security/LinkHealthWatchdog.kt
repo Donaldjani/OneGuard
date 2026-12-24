@@ -100,7 +100,7 @@ class LinkHealthWatchdog(private val context: Context) {
         val cellReady = cellularNetwork != null || isCell
 
         var gwRtt: Double? = null
-        if (measureGateway && isWifi && active != null) {
+        if (measureGateway && isWifi) {
             val gw = manager.getLinkProperties(active)?.routes
                 ?.firstOrNull { it.isDefaultRoute && it.gateway is Inet4Address }
                 ?.gateway?.hostAddress

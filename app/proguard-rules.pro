@@ -1,7 +1,13 @@
-# Keep VPN, TileService, data models, and security engines intact under R8
+# Keep Application, Activities, ViewModel, VPN, TileService, data models, and security engines intact under R8
+-keep class com.oneguard.netsec.OneGuardApp { *; }
+-keep class com.oneguard.netsec.MainActivity { *; }
+-keep class com.oneguard.netsec.LinkScanActivity { *; }
+-keep class com.oneguard.netsec.ui.MainViewModel { *; }
 -keep class com.oneguard.netsec.vpn.** { *; }
 -keep class com.oneguard.netsec.data.** { *; }
 -keep class com.oneguard.netsec.security.** { *; }
+-keep class com.oneguard.netsec.util.** { *; }
+-keep class androidx.biometric.** { *; }
 -dontwarn org.conscrypt.**
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**

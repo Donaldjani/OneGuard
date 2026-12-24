@@ -33,9 +33,12 @@ import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Router
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.WifiCalling
 import androidx.compose.material3.Button
@@ -72,6 +75,7 @@ import com.oneguard.netsec.ui.components.SectionHeader
 import com.oneguard.netsec.ui.components.TopBlockedBarChart
 import com.oneguard.netsec.ui.components.riskColor
 import com.oneguard.netsec.ui.theme.GuardColors
+import com.oneguard.netsec.util.NetUtils
 
 @Composable
 fun DashboardScreen(
@@ -82,6 +86,9 @@ fun DashboardScreen(
     wifiReport: WifiAuditReport?,
     cellular: CellularSignalSnapshot,
     lanDevices: List<LanDevice>,
+    lastCrash: Pair<Long, String>? = null,
+    onShareCrash: (String) -> Unit = {},
+    onDismissCrash: () -> Unit = {},
     onToggleVpn: () -> Unit,
     onSelectMode: (VpnMode) -> Unit,
     onToggleTheme: () -> Unit,
@@ -120,7 +127,7 @@ fun DashboardScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "OneGuard v1.3",
+                        text = "OneGuard v1.4",
                         color = GuardColors.TextPrimary,
                         fontSize = 22.sp,
                         fontWeight = FontWeight.ExtraBold
@@ -152,6 +159,66 @@ fun DashboardScreen(
                         contentDescription = "Toggle theme",
                         tint = GuardColors.Info
                     )
+                }
+            }
+        }
+
+        // Local-Only Last Crash Report Card (zero telemetry)
+        if (lastCrash != null) {
+            item {
+                val (crashTs, crashText) = lastCrash
+                val preview = crashText.lineSequence().take(3).joinToString("\n")
+                GlassCard(
+                    borderColor = GuardColors.Critical.copy(alpha = 0.7f),
+                    containerColor = GuardColors.CriticalBg.copy(alpha = 0.45f)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Rounded.Warning, contentDescription = null, tint = GuardColors.Critical, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Column {
+                                Text("Last Crash Report (Local Only)", color = GuardColors.Critical, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                Text(NetUtils.formatDateTime(crashTs), color = GuardColors.TextMuted, fontSize = 10.sp)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = preview,
+                        color = GuardColors.TextSecondary,
+                        fontSize = 10.sp,
+                        lineHeight = 14.sp,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { onShareCrash(crashText) },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(9.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = GuardColors.Critical, contentColor = GuardColors.TextPrimary),
+                            contentPadding = PaddingValues(vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Share Log", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            onClick = onDismissCrash,
+                            shape = RoundedCornerShape(9.dp),
+                            border = BorderStroke(1.dp, GuardColors.BorderBright),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = GuardColors.TextSecondary, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Dismiss", color = GuardColors.TextPrimary, fontSize = 11.sp)
+                        }
+                    }
                 }
             }
         }

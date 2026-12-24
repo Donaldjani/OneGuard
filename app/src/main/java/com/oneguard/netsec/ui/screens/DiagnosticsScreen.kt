@@ -31,6 +31,8 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -48,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.oneguard.netsec.data.DnsCompareReport
 import com.oneguard.netsec.data.HeaderAuditReport
+import com.oneguard.netsec.data.LinkHealthSnapshot
 import com.oneguard.netsec.data.PingReport
 import com.oneguard.netsec.data.PublicIpReport
 import com.oneguard.netsec.data.RiskLevel
@@ -85,6 +88,9 @@ fun DiagnosticsScreen(
     headerReport: HeaderAuditReport?,
     whoisReport: WhoisReport?,
     ipHeaderLoading: Boolean,
+    linkHealth: LinkHealthSnapshot = LinkHealthSnapshot(),
+    dualLinkEnabled: Boolean = true,
+    onToggleDualLink: (Boolean) -> Unit = {},
     onInspectTls: (String, Int) -> Unit,
     onRunPing: (String) -> Unit,
     onRunTraceroute: (String) -> Unit,
@@ -133,7 +139,15 @@ fun DiagnosticsScreen(
         Spacer(Modifier.height(8.dp))
 
         when (tab) {
-            0 -> MultiStreamSpeedAndDownloadTab(multiSpeedReport, downloadReport, onRunMultiSpeed, onDownloadMultiStream)
+            0 -> MultiStreamSpeedAndDownloadTab(
+                speedReport = multiSpeedReport,
+                dlReport = downloadReport,
+                linkHealth = linkHealth,
+                dualLinkEnabled = dualLinkEnabled,
+                onToggleDualLink = onToggleDualLink,
+                onRunSpeed = onRunMultiSpeed,
+                onDownload = onDownloadMultiStream
+            )
             1 -> ResidentialExitTab(proxyReport, proxyTesting, onTestProxy, onCheckCurrentExit)
             2 -> TlsInspectorTab(tlsReport, tlsLoading, onInspectTls)
             3 -> PingTab(pingReport, pingRunning, onRunPing)
@@ -148,6 +162,9 @@ fun DiagnosticsScreen(
 private fun MultiStreamSpeedAndDownloadTab(
     speedReport: MultiStreamSpeedReport?,
     dlReport: MultiStreamDownloadReport?,
+    linkHealth: LinkHealthSnapshot,
+    dualLinkEnabled: Boolean,
+    onToggleDualLink: (Boolean) -> Unit,
     onRunSpeed: (Int) -> Unit,
     onDownload: (String, Int, Int) -> Unit
 ) {
@@ -155,15 +172,72 @@ private fun MultiStreamSpeedAndDownloadTab(
     var throttleMbps by remember { mutableIntStateOf(0) } // 0 = Unlimited
     var urlInput by remember { mutableStateOf("") }
 
+    val linkBadgeLabel = when {
+        linkHealth.dualLinkReady && dualLinkEnabled -> "Wi-Fi + 5G/4G BONDED"
+        linkHealth.dualLinkReady -> "DUAL-LINK STANDBY"
+        linkHealth.wifiAvailable -> "Wi-Fi only"
+        linkHealth.cellularAvailable -> "5G/4G only"
+        else -> "Offline"
+    }
+    val linkBadgeLevel = when {
+        linkHealth.dualLinkReady && dualLinkEnabled -> RiskLevel.SAFE
+        linkHealth.wifiAvailable || linkHealth.cellularAvailable -> RiskLevel.INFO
+        else -> RiskLevel.CRITICAL
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
         contentPadding = PaddingValues(bottom = 16.dp)
     ) {
         item {
+            GlassCard(
+                borderColor = if (linkHealth.dualLinkReady && dualLinkEnabled) GuardColors.Safe.copy(alpha = 0.55f) else GuardColors.Border
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Dual-Link Network Bonding", color = GuardColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = if (linkHealth.dualLinkReady && dualLinkEnabled) "Wi-Fi + active 5G/4G SIM streams run concurrently"
+                            else if (dualLinkEnabled) "Waiting for both Wi-Fi & Cellular to be up"
+                            else "Paused — streams use default route only",
+                            color = GuardColors.TextSecondary,
+                            fontSize = 10.sp
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    RiskBadge(linkBadgeLabel, linkBadgeLevel)
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Combine Wi-Fi + Cellular", color = GuardColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Switch(
+                        checked = dualLinkEnabled,
+                        onCheckedChange = onToggleDualLink,
+                        colors = SwitchDefaults.colors(checkedThumbColor = GuardColors.Background, checkedTrackColor = GuardColors.Safe)
+                    )
+                }
+                Text(
+                    text = "Hardware note: DSDS phones (OnePlus 11) keep 1 active data SIM + Wi-Fi simultaneously (not both SIMs at once). System-wide bonding across other apps requires an external server (see Pro Suite → OpenMPTCProuter).",
+                    color = GuardColors.TextMuted,
+                    fontSize = 9.sp,
+                    lineHeight = 13.sp
+                )
+            }
+        }
+
+        item {
             GlassCard(borderColor = GuardColors.Info.copy(alpha = 0.45f)) {
                 Text("High-Throughput Multi-Stream Speed Test", color = GuardColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                Text("Saturates 5G NR / Wi-Fi 6 bandwidth using concurrent HTTPS streams.", color = GuardColors.TextSecondary, fontSize = 11.sp)
+                Text("Saturates Wi-Fi 6 + active 5G NR / 4G bandwidth using concurrent HTTPS streams.", color = GuardColors.TextSecondary, fontSize = 11.sp)
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Streams:", color = GuardColors.TextSecondary, fontSize = 12.sp)
@@ -207,9 +281,22 @@ private fun MultiStreamSpeedAndDownloadTab(
                     Spacer(Modifier.height(8.dp))
                     val latText = if (speedReport.latencyMs >= 0.0) "${"%.0f".format(speedReport.latencyMs)} ms" else "—"
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Bottom) {
-                        Column {
-                            Text("${"%.1f".format(speedReport.aggregateMbps)} Mbps", color = if (speedReport.error.isNotBlank()) GuardColors.Critical else GuardColors.Safe, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("${"%.1f".format(speedReport.aggregateMbps)} Mbps", color = if (speedReport.error.isNotBlank()) GuardColors.Critical else GuardColors.Safe, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
+                                if (speedReport.dualLinkBonded) {
+                                    RiskBadge("DUAL-LINK", RiskLevel.SAFE)
+                                }
+                            }
                             Text("Peak: ${"%.1f".format(speedReport.peakMbps)} Mbps · Latency: $latText · ${speedReport.serverLabel}", color = GuardColors.TextSecondary, fontSize = 11.sp)
+                            if (speedReport.wifiMbps > 0.0 || speedReport.cellularMbps > 0.0) {
+                                Text(
+                                    text = "Wi-Fi: ${"%.1f".format(speedReport.wifiMbps)} Mbps  ·  5G/4G: ${"%.1f".format(speedReport.cellularMbps)} Mbps",
+                                    color = GuardColors.Info,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         }
                         Text("${"%.1f".format(speedReport.totalBytes / 1_048_576.0)} MB", color = GuardColors.Info, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
@@ -223,12 +310,18 @@ private fun MultiStreamSpeedAndDownloadTab(
                         Spacer(Modifier.height(6.dp))
                         speedReport.streams.forEach { st ->
                             val frac = if (st.totalBytes > 0) (st.downloadedBytes.toFloat() / st.totalBytes).coerceIn(0f, 1f) else 0f
+                            val ifaceColor = when (st.interfaceLabel) {
+                                "Wi-Fi" -> GuardColors.Safe
+                                "5G/4G" -> GuardColors.Info
+                                else -> GuardColors.TextMuted
+                            }
                             Row(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text("S${st.streamIndex}", color = GuardColors.TextMuted, fontSize = 10.sp, modifier = Modifier.width(24.dp))
+                                Text("S${st.streamIndex}", color = GuardColors.TextMuted, fontSize = 10.sp, modifier = Modifier.width(20.dp))
+                                Text(st.interfaceLabel, color = ifaceColor, fontSize = 9.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(42.dp))
                                 LinearProgressIndicator(
                                     progress = { frac },
                                     modifier = Modifier.weight(1f).height(5.dp).clip(RoundedCornerShape(3.dp)),
-                                    color = GuardColors.Info,
+                                    color = ifaceColor,
                                     trackColor = GuardColors.Border
                                 )
                                 Text("${"%.1f".format(st.mbps)} Mbps", color = GuardColors.TextSecondary, fontSize = 10.sp, modifier = Modifier.width(64.dp).padding(start = 6.dp))
@@ -309,8 +402,30 @@ private fun MultiStreamSpeedAndDownloadTab(
                         trackColor = GuardColors.Border
                     )
                     Spacer(Modifier.height(6.dp))
-                    KeyValueRow("Throughput", "${"%.1f".format(dlReport.aggregateMbps)} Mbps (${dlReport.streamCount} stream(s))")
+                    KeyValueRow("Throughput", "${"%.1f".format(dlReport.aggregateMbps)} Mbps (${dlReport.streamCount} stream(s))" + if (dlReport.dualLinkBonded) " · Dual-Link" else "")
                     KeyValueRow("Downloaded", "${"%.2f".format(dlReport.downloadedBytes / 1_048_576.0)} MB" + if (dlReport.totalBytes > 0) " / ${"%.2f".format(dlReport.totalBytes / 1_048_576.0)} MB" else "")
+                    if (dlReport.streams.size > 1) {
+                        Spacer(Modifier.height(4.dp))
+                        dlReport.streams.forEach { st ->
+                            val frac = if (st.totalBytes > 0) (st.downloadedBytes.toFloat() / st.totalBytes).coerceIn(0f, 1f) else 0f
+                            val ifaceColor = when (st.interfaceLabel) {
+                                "Wi-Fi" -> GuardColors.Safe
+                                "5G/4G" -> GuardColors.Info
+                                else -> GuardColors.TextMuted
+                            }
+                            Row(modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("S${st.streamIndex}", color = GuardColors.TextMuted, fontSize = 10.sp, modifier = Modifier.width(20.dp))
+                                Text(st.interfaceLabel, color = ifaceColor, fontSize = 9.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(42.dp))
+                                LinearProgressIndicator(
+                                    progress = { frac },
+                                    modifier = Modifier.weight(1f).height(4.dp).clip(RoundedCornerShape(2.dp)),
+                                    color = ifaceColor,
+                                    trackColor = GuardColors.Border
+                                )
+                                Text("${"%.1f".format(st.mbps)} Mbps", color = GuardColors.TextSecondary, fontSize = 10.sp, modifier = Modifier.width(64.dp).padding(start = 6.dp))
+                            }
+                        }
+                    }
                     if (dlReport.success && dlReport.savedPath.isNotBlank()) {
                         Text("Saved: ${dlReport.savedPath}", color = GuardColors.Safe, fontSize = 10.sp)
                     }

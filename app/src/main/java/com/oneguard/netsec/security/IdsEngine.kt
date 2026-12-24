@@ -34,11 +34,17 @@ class IdsEngine(private val maxAlerts: Int = 60) {
         // 1. Burst spike check (>25 identical requests within 5 seconds)
         val hitBurst = synchronized(lock) {
             if (recentDomainHits.size > 400) {
-                recentDomainHits.entries.removeAll { it.value.isEmpty() || now - it.value.peekLast() > 15_000L }
+                recentDomainHits.entries.removeAll {
+                    val last = it.value.peekLast()
+                    last == null || now - last > 15_000L
+                }
             }
             val q = recentDomainHits.getOrPut(norm) { ArrayDeque() }
             q.addLast(now)
-            while (q.isNotEmpty() && now - q.peekFirst() > 5000L) q.removeFirst()
+            while (true) {
+                val first = q.peekFirst() ?: break
+                if (now - first > 5000L) q.removeFirst() else break
+            }
             q.size >= 25
         }
 

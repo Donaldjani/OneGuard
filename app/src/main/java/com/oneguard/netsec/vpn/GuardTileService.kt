@@ -27,29 +27,33 @@ class GuardTileService : TileService() {
             return
         }
 
-        val prepareIntent = VpnService.prepare(this)
-        if (prepareIntent != null) {
-            // VPN permission hasn't been granted yet — open app cleanly
-            val launch = Intent(this, MainActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            val prepareIntent = VpnService.prepare(this)
+            if (prepareIntent != null) {
+                // VPN permission hasn't been granted yet — open app cleanly
+                val launch = Intent(this, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    val pi = android.app.PendingIntent.getActivity(
+                        this,
+                        42,
+                        launch,
+                        android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+                    )
+                    startActivityAndCollapse(pi)
+                } else {
+                    @Suppress("DEPRECATION")
+                    startActivityAndCollapse(launch)
+                }
+                return
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                val pi = android.app.PendingIntent.getActivity(
-                    this,
-                    42,
-                    launch,
-                    android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
-                )
-                startActivityAndCollapse(pi)
-            } else {
-                @Suppress("DEPRECATION")
-                startActivityAndCollapse(launch)
-            }
-            return
-        }
 
-        GuardVpnService.start(this)
-        refreshTile(forceActive = true)
+            GuardVpnService.start(this)
+            refreshTile(forceActive = true)
+        } catch (_: Throwable) {
+            refreshTile(forceActive = false)
+        }
     }
 
     private fun refreshTile(forceActive: Boolean? = null) {
