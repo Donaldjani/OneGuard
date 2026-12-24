@@ -3,6 +3,7 @@ package com.oneguard.netsec.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -17,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Warning
@@ -35,6 +37,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -82,7 +85,7 @@ fun WifiAuditScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Wi-Fi Auditor", color = GuardColors.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
-                    Text("Encryption, channel spectrum, Evil Twin & DNS", color = GuardColors.TextSecondary, fontSize = 12.sp)
+                    Text("Encryption, best channel, spectrum, Evil Twin & DNS", color = GuardColors.TextSecondary, fontSize = 12.sp)
                 }
                 Button(
                     onClick = onRunAudit,
@@ -109,8 +112,8 @@ fun WifiAuditScreen(
                         Icon(Icons.Rounded.LocationOn, contentDescription = null, tint = GuardColors.Info)
                         Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Unlock Channel Inspector & Evil Twin Scan", color = GuardColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            Text("Android requires Location permission to read Wi-Fi SSID, BSSID, and nearby AP channels.", color = GuardColors.TextSecondary, fontSize = 11.sp)
+                            Text("Unlock Best Channel & Evil Twin Scan", color = GuardColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Android requires Location permission to scan nearby routers and measure which Wi-Fi channel is least crowded.", color = GuardColors.TextSecondary, fontSize = 11.sp)
                         }
                     }
                     Spacer(Modifier.height(8.dp))
@@ -125,13 +128,143 @@ fun WifiAuditScreen(
             }
         }
 
+        // ALWAYS-VISIBLE Best Wi-Fi Channel Recommendation Card
         if (report != null) {
+            val best24 = WifiAuditor.recommendBest24GhzChannel(report.nearbyAps)
+            val best5 = WifiAuditor.recommendBest5GhzChannel(report.nearbyAps)
+            val scores24 = WifiAuditor.channelScores24Ghz(report.nearbyAps)
+            val currentCh = WifiAuditor.frequencyToChannel(report.frequencyMhz)
+            val currentIs24 = report.frequencyMhz in 2400..2500
+
+            item {
+                GlassCard(borderColor = GuardColors.Safe.copy(alpha = 0.55f)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = GuardColors.Safe, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Best Wi-Fi Channels", color = GuardColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        }
+                        if (currentCh > 0) {
+                            RiskBadge("NOW: Ch $currentCh", RiskLevel.INFO)
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(GuardColors.SafeBg.copy(alpha = 0.65f))
+                                .padding(10.dp)
+                        ) {
+                            Column {
+                                Text("2.4 GHz BEST", color = GuardColors.TextSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                Text("Ch $best24", color = GuardColors.Safe, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
+                                Text(
+                                    text = if (currentIs24 && currentCh > 0 && currentCh != best24) "Switch $currentCh → $best24" else "Least interference",
+                                    color = GuardColors.TextMuted,
+                                    fontSize = 10.sp
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(GuardColors.InfoBg.copy(alpha = 0.65f))
+                                .padding(10.dp)
+                        ) {
+                            Column {
+                                Text("5 GHz BEST", color = GuardColors.TextSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                Text("Ch $best5", color = GuardColors.Info, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
+                                Text(
+                                    text = if (!currentIs24 && currentCh > 0 && currentCh != best5) "Switch $currentCh → $best5" else "Fastest / cleanest",
+                                    color = GuardColors.TextMuted,
+                                    fontSize = 10.sp
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    Text("2.4 GHz Congestion (Ch 1 vs 6 vs 11)", color = GuardColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(6.dp))
+                    scores24.forEach { (ch, pct, count) ->
+                        val isBest = ch == best24
+                        val barColor = when {
+                            pct <= 35 -> GuardColors.Safe
+                            pct <= 70 -> GuardColors.Warning
+                            else -> GuardColors.Critical
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Ch $ch" + if (isBest) " ★" else "",
+                                color = if (isBest) GuardColors.Safe else GuardColors.TextPrimary,
+                                fontSize = 11.sp,
+                                fontWeight = if (isBest) FontWeight.Bold else FontWeight.Medium,
+                                modifier = Modifier.width(50.dp)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(7.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(GuardColors.Border)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth((pct / 100f).coerceIn(0.04f, 1f))
+                                        .height(7.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(barColor)
+                                )
+                            }
+                            Text(
+                                text = if (report.nearbyAps.isEmpty()) "No scan" else "$count AP · $pct%",
+                                color = GuardColors.TextMuted,
+                                fontSize = 10.sp,
+                                modifier = Modifier.width(74.dp).padding(start = 8.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+                    if (report.nearbyAps.isNotEmpty()) {
+                        SegmentedTabs(
+                            tabs = listOf("2.4 GHz Graph", "5 GHz Graph"),
+                            selectedIndex = bandTab,
+                            onSelect = { bandTab = it }
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        WifiChannelSpectrumChart(aps = report.nearbyAps, is5Ghz = bandTab == 1)
+                    } else {
+                        Text(
+                            text = if (!report.locationPermissionGranted) {
+                                "Grant Location above and tap Re-Audit to measure live congestion from nearby routers."
+                            } else {
+                                "No nearby routers returned yet (ColorOS limits scans to 4 per 2 min). Wait briefly and tap Re-Audit."
+                            },
+                            color = GuardColors.TextMuted,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+            }
+
+            // Wi-Fi Security Summary Card
             item {
                 GlassCard(
                     borderColor = if (report.evilTwinDetected || report.dnsHijackSuspected) GuardColors.Critical.copy(alpha = 0.6f) else GuardColors.BorderBright
                 ) {
                     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        ScoreArcGauge(score = report.safetyScore, label = "Wi-Fi", size = 108.dp, strokeWidth = 9.dp)
+                        ScoreArcGauge(score = report.safetyScore, label = "Wi-Fi", size = 104.dp, strokeWidth = 9.dp)
                         Spacer(Modifier.width(14.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -150,9 +283,8 @@ fun WifiAuditScreen(
                                     if (report.dnsHijackSuspected) RiskBadge("DNS ALERT", RiskLevel.CRITICAL)
                                 }
                                 Spacer(Modifier.height(6.dp))
-                                val curCh = WifiAuditor.frequencyToChannel(report.frequencyMhz)
                                 Text(
-                                    text = "${report.wifiStandard} · ${report.band}" + if (curCh > 0) " (Ch $curCh)" else "",
+                                    text = "${report.wifiStandard} · ${report.band}" + if (currentCh > 0) " (Ch $currentCh)" else "",
                                     color = GuardColors.TextSecondary,
                                     fontSize = 12.sp
                                 )
@@ -190,51 +322,11 @@ fun WifiAuditScreen(
                 }
             }
 
-            // Wi-Fi Channel Spectrum Inspector
-            if (report.nearbyAps.isNotEmpty()) {
-                val best24 = WifiAuditor.recommendBest24GhzChannel(report.nearbyAps)
-                val best5 = WifiAuditor.recommendBest5GhzChannel(report.nearbyAps)
-                item {
-                    GlassCard {
-                        SectionHeader(
-                            title = "Wi-Fi Channel Inspector",
-                            subtitle = "Green = your AP · Red = Rogue AP · Orange = strong overlap"
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        SegmentedTabs(
-                            tabs = listOf("2.4 GHz (Best: Ch $best24)", "5 GHz (Best: Ch $best5)"),
-                            selectedIndex = bandTab,
-                            onSelect = { bandTab = it }
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        WifiChannelSpectrumChart(
-                            aps = report.nearbyAps,
-                            is5Ghz = bandTab == 1
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = if (bandTab == 0) {
-                                "Tip: On 2.4 GHz, only channels 1, 6, and 11 don't overlap. Least crowded here: Ch $best24."
-                            } else {
-                                "Tip: 5 GHz offers wider bandwidth & lower interference. Least crowded here: Ch $best5."
-                            },
-                            color = GuardColors.TextMuted,
-                            fontSize = 11.sp
-                        )
-                    }
-                }
-            }
-
             item { SectionHeader(title = "Audit Findings (${report.findings.size})") }
             items(report.findings) { finding -> FindingRow(finding) }
 
             if (report.nearbyAps.isNotEmpty()) {
-                item {
-                    SectionHeader(
-                        title = "Nearby Access Points (${report.nearbyAps.size})",
-                        subtitle = "Channel, signal strength & security"
-                    )
-                }
+                item { SectionHeader(title = "Nearby Access Points (${report.nearbyAps.size})", subtitle = "Channel, signal strength & security") }
                 items(report.nearbyAps) { ap -> NearbyApRow(ap) }
             }
         }
@@ -243,11 +335,7 @@ fun WifiAuditScreen(
             item { SectionHeader(title = "Saved Wi-Fi Audit History", subtitle = "Last ${wifiHistory.size} checks") }
             items(wifiHistory, key = { it.id }) { h ->
                 GlassCard(borderColor = if (h.flagged) GuardColors.Warning.copy(alpha = 0.5f) else GuardColors.Border) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(h.target, color = GuardColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             Text("${NetUtils.formatDateTime(h.timestampMs)} · ${h.summary}", color = GuardColors.TextMuted, fontSize = 11.sp)

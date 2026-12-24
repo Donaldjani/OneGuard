@@ -2,6 +2,8 @@ package com.oneguard.netsec.security
 
 import android.content.Context
 import android.os.Environment
+import com.oneguard.netsec.data.DnsResolver
+import com.oneguard.netsec.vpn.DoHClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -11,10 +13,15 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URL
 import java.util.concurrent.atomic.AtomicLongArray
+import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLParameters
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
 
 data class StreamProgress(
     val streamIndex: Int,
@@ -29,10 +36,11 @@ data class MultiStreamSpeedReport(
     val streamCount: Int = 4,
     val aggregateMbps: Double = 0.0,
     val peakMbps: Double = 0.0,
-    val latencyMs: Double = 0.0,
+    val latencyMs: Double = -1.0,
     val totalBytes: Long = 0L,
     val durationMs: Long = 0L,
     val progress: Float = 0f,
+    val serverLabel: String = "Cloudflare Edge",
     val streams: List<StreamProgress> = emptyList(),
     val error: String = ""
 )
@@ -53,29 +61,114 @@ data class MultiStreamDownloadReport(
 )
 
 /**
- * High-throughput parallel download engine using concurrent HTTPS streams.
- * - Multi-stream speed test saturates 5G NR / Wi-Fi 6 links on OnePlus 11 using 4–8 parallel streams.
- * - Multi-stream file downloader probes Accept-Ranges & splits files into concurrent HTTP Range chunks
- *   with automatic single-stream fallback when a server does not support range requests.
+ * High-throughput parallel download engine with resilient DNS resolution:
+ * - Pre-resolves endpoints ONCE via system DNS, falling back to direct-IP Cloudflare DoH
+ *   (fixes "Unable to resolve host" errors when an ISP or VPN tunnel flakes on DNS).
+ * - Multi-endpoint fallback: Cloudflare Speed -> Hetzner Ashburn -> Tele2/OVH.
+ * - Multi-stream Range file downloader with automatic single-stream fallback.
  */
 class MultiStreamDownloader(private val context: Context) {
 
+    private data class SpeedEndpoint(
+        val label: String,
+        val host: String,
+        val pathTemplate: String, // %BYTES%, %STREAM%
+        val fallbackIps: List<String> = emptyList()
+    )
+
+    private val speedEndpoints = listOf(
+        SpeedEndpoint(
+            label = "Cloudflare Edge",
+            host = "speed.cloudflare.com",
+            pathTemplate = "/__down?bytes=%BYTES%&stream=%STREAM%",
+            fallbackIps = listOf("104.16.132.229", "104.16.133.229")
+        ),
+        SpeedEndpoint(
+            label = "OVH Proof CDN",
+            host = "proof.ovh.net",
+            pathTemplate = "/files/10Mb.dat",
+            fallbackIps = emptyList()
+        ),
+        SpeedEndpoint(
+            label = "Hetzner CDN",
+            host = "ash-speed.hetzner.com",
+            pathTemplate = "/100MB.bin",
+            fallbackIps = emptyList()
+        )
+    )
+
+    private fun resolveHostResilient(host: String, fallbackIps: List<String>): Pair<String?, String> {
+        // 1. Try system DNS first
+        try {
+            val ip = InetAddress.getByName(host).hostAddress
+            if (!ip.isNullOrBlank()) return ip to "System DNS"
+        } catch (_: Exception) {}
+
+        // 2. Try encrypted DoH JSON lookup
+        try {
+            val (ips, _) = DoHClient.queryDohJson(DnsResolver.CLOUDFLARE, host, "A")
+            val first = ips.firstOrNull { it.isNotBlank() }
+            if (first != null) return first to "DoH"
+        } catch (_: Exception) {}
+
+        // 3. Static anycast fallback IPs (for Cloudflare Edge)
+        if (fallbackIps.isNotEmpty()) {
+            return fallbackIps.first() to "Direct IP"
+        }
+        return null to "Failed"
+    }
+
+    private fun measureTcpLatency(ip: String, port: Int = 443): Double {
+        var best = Double.MAX_VALUE
+        repeat(2) {
+            val start = System.nanoTime()
+            try {
+                Socket().use { s -> s.connect(InetSocketAddress(ip, port), 3000) }
+                val ms = (System.nanoTime() - start) / 1_000_000.0
+                if (ms < best) best = ms
+            } catch (_: Exception) {}
+        }
+        return if (best == Double.MAX_VALUE) -1.0 else best
+    }
+
     suspend fun runParallelSpeedTest(
         streamCount: Int = 4,
-        bytesPerStream: Int = 4_000_000,
+        bytesPerStream: Int = 3_500_000,
         onUpdate: (MultiStreamSpeedReport) -> Unit
     ): MultiStreamSpeedReport = withContext(Dispatchers.IO) {
         val count = streamCount.coerceIn(1, 8)
         val totalTarget = bytesPerStream.toLong() * count
         onUpdate(MultiStreamSpeedReport(running = true, streamCount = count, progress = 0.02f))
 
-        // Quick TCP handshake latency to Cloudflare edge
-        val latStart = System.nanoTime()
-        var latencyMs = 0.0
-        try {
-            Socket().use { s -> s.connect(InetSocketAddress("1.1.1.1", 443), 3000) }
-            latencyMs = (System.nanoTime() - latStart) / 1_000_000.0
-        } catch (_: Exception) {}
+        // Pick first reachable endpoint with resilient DNS resolution
+        var chosenEndpoint: SpeedEndpoint? = null
+        var chosenIp: String? = null
+        var latencyMs = -1.0
+        for (ep in speedEndpoints) {
+            val (ip, _) = resolveHostResilient(ep.host, ep.fallbackIps)
+            if (ip != null) {
+                val rtt = measureTcpLatency(ip, 443)
+                if (rtt >= 0.0) {
+                    chosenEndpoint = ep
+                    chosenIp = ip
+                    latencyMs = rtt
+                    break
+                }
+            }
+        }
+
+        if (chosenEndpoint == null || chosenIp == null) {
+            val fail = MultiStreamSpeedReport(
+                running = false,
+                success = false,
+                streamCount = count,
+                latencyMs = -1.0,
+                progress = 0f,
+                error = "Could not reach any speed-test server. Check Wi-Fi/5G internet or disable App Firewall if blocking apps."
+            )
+            onUpdate(fail)
+            return@withContext fail
+        }
 
         val perStreamBytes = AtomicLongArray(count)
         val startNs = System.nanoTime()
@@ -94,17 +187,23 @@ class MultiStreamDownloader(private val context: Context) {
             val sumBytes = streamList.sumOf { it.downloadedBytes }
             val aggMbps = (sumBytes * 8.0) / (elapsedSec * 1_000_000.0)
             if (aggMbps > peakMbps) peakMbps = aggMbps
-            val prog = (sumBytes.toFloat() / totalTarget).coerceIn(0f, 1f)
+            val success = done && errorMsg.isBlank() && sumBytes > 0L
+            val prog = when {
+                success -> 1f
+                done -> 0f
+                else -> (sumBytes.toFloat() / totalTarget).coerceIn(0.02f, 0.99f)
+            }
             return MultiStreamSpeedReport(
                 running = !done,
-                success = done && errorMsg.isBlank() && sumBytes > 0L,
+                success = success,
                 streamCount = count,
                 aggregateMbps = aggMbps,
                 peakMbps = peakMbps,
                 latencyMs = latencyMs,
                 totalBytes = sumBytes,
                 durationMs = (nowNs - startNs) / 1_000_000L,
-                progress = if (done) 1f else prog,
+                progress = prog,
+                serverLabel = chosenEndpoint.label,
                 streams = streamList,
                 error = errorMsg
             )
@@ -114,39 +213,87 @@ class MultiStreamDownloader(private val context: Context) {
         coroutineScope {
             (0 until count).map { idx ->
                 async(Dispatchers.IO) {
-                    var conn: HttpURLConnection? = null
+                    val path = chosenEndpoint.pathTemplate
+                        .replace("%BYTES%", bytesPerStream.toString())
+                        .replace("%STREAM%", idx.toString())
+                    var rawSock: Socket? = null
+                    var sslSock: SSLSocket? = null
                     try {
-                        val url = URL("https://speed.cloudflare.com/__down?bytes=$bytesPerStream&stream=$idx")
-                        conn = (url.openConnection() as HttpURLConnection).apply {
-                            connectTimeout = 5000
-                            readTimeout = 10000
-                            setRequestProperty("User-Agent", "OneGuard-MultiStream/1.1")
+                        // Connect directly to pre-resolved IP with TLS SNI so system DNS glitches never break streams
+                        rawSock = Socket()
+                        rawSock.soTimeout = 10000
+                        rawSock.connect(InetSocketAddress(chosenIp, 443), 5000)
+
+                        val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+                        sslSock = factory.createSocket(rawSock, chosenEndpoint.host, 443, true) as SSLSocket
+                        sslSock.soTimeout = 10000
+                        sslSock.sslParameters = SSLParameters().apply {
+                            serverNames = listOf(SNIHostName(chosenEndpoint.host))
+                            endpointIdentificationAlgorithm = "HTTPS"
                         }
-                        if (conn.responseCode !in 200..299) {
-                            synchronized(errors) { errors.add("Stream ${idx + 1}: HTTP ${conn.responseCode}") }
-                            return@async
-                        }
+                        sslSock.startHandshake()
+
+                        val req = (
+                            "GET $path HTTP/1.1\r\n" +
+                                "Host: ${chosenEndpoint.host}\r\n" +
+                                "User-Agent: OneGuard-MultiStream/1.2\r\n" +
+                                "Connection: close\r\n\r\n"
+                            ).toByteArray(Charsets.US_ASCII)
+                        sslSock.outputStream.write(req)
+                        sslSock.outputStream.flush()
+
+                        val input = sslSock.inputStream
                         val buf = ByteArray(32768)
-                        conn.inputStream.use { input ->
-                            while (true) {
-                                val r = input.read(buf)
-                                if (r <= 0) break
-                                perStreamBytes.addAndGet(idx, r.toLong())
-                                val now = System.nanoTime()
-                                var shouldEmit = false
-                                synchronized(emitLock) {
-                                    if (now - lastEmitNs >= 150_000_000L) {
-                                        lastEmitNs = now
-                                        shouldEmit = true
-                                    }
+                        var headerParsed = false
+                        var headerAcc = ByteArray(0)
+                        var totalReadThisStream = 0L
+
+                        while (totalReadThisStream < bytesPerStream) {
+                            val r = input.read(buf)
+                            if (r <= 0) break
+                            if (!headerParsed) {
+                                val combined = ByteArray(headerAcc.size + r)
+                                System.arraycopy(headerAcc, 0, combined, 0, headerAcc.size)
+                                System.arraycopy(buf, 0, combined, headerAcc.size, r)
+                                val sep = findHeaderEnd(combined)
+                                if (sep < 0) {
+                                    headerAcc = combined
+                                    if (headerAcc.size > 16384) break
+                                    continue
                                 }
-                                if (shouldEmit) onUpdate(buildSnapshot(done = false))
+                                val hdrText = String(combined, 0, sep, Charsets.US_ASCII)
+                                val status = hdrText.lineSequence().firstOrNull().orEmpty()
+                                if (!status.contains(" 200") && !status.contains(" 206")) {
+                                    synchronized(errors) { errors.add("${chosenEndpoint.label}: $status") }
+                                    break
+                                }
+                                headerParsed = true
+                                val bodyChunk = combined.size - (sep + 4)
+                                if (bodyChunk > 0) {
+                                    perStreamBytes.addAndGet(idx, bodyChunk.toLong())
+                                    totalReadThisStream += bodyChunk
+                                }
+                            } else {
+                                val take = r.toLong().coerceAtMost(bytesPerStream - totalReadThisStream)
+                                perStreamBytes.addAndGet(idx, take)
+                                totalReadThisStream += take
                             }
+
+                            val now = System.nanoTime()
+                            var shouldEmit = false
+                            synchronized(emitLock) {
+                                if (now - lastEmitNs >= 150_000_000L) {
+                                    lastEmitNs = now
+                                    shouldEmit = true
+                                }
+                            }
+                            if (shouldEmit) onUpdate(buildSnapshot(done = false))
                         }
                     } catch (e: Exception) {
-                        synchronized(errors) { errors.add("Stream ${idx + 1}: ${e.message ?: "error"}") }
+                        synchronized(errors) { errors.add(e.message ?: "Stream error") }
                     } finally {
-                        conn?.disconnect()
+                        try { sslSock?.close() } catch (_: Exception) {}
+                        try { rawSock?.close() } catch (_: Exception) {}
                     }
                 }
             }.awaitAll()
@@ -159,9 +306,21 @@ class MultiStreamDownloader(private val context: Context) {
         finalReport
     }
 
+    private fun findHeaderEnd(bytes: ByteArray): Int {
+        for (i in 0 until bytes.size - 3) {
+            if (bytes[i] == 13.toByte() && bytes[i + 1] == 10.toByte() &&
+                bytes[i + 2] == 13.toByte() && bytes[i + 3] == 10.toByte()
+            ) {
+                return i
+            }
+        }
+        return -1
+    }
+
     suspend fun downloadFile(
         rawUrl: String,
         requestedStreams: Int = 4,
+        maxMbps: Int = 0,
         onUpdate: (MultiStreamDownloadReport) -> Unit
     ): MultiStreamDownloadReport = withContext(Dispatchers.IO) {
         val urlStr = rawUrl.trim()
@@ -169,7 +328,7 @@ class MultiStreamDownloader(private val context: Context) {
             return@withContext MultiStreamDownloadReport(urlStr, error = "URL must start with http:// or https://")
         }
 
-        // Probe server with HEAD for Content-Length and Accept-Ranges
+        val throttle = BandwidthThrottle(maxMbps)
         var contentLen = -1L
         var supportsRanges = false
         var headConn: HttpURLConnection? = null
@@ -179,13 +338,12 @@ class MultiStreamDownloader(private val context: Context) {
                 connectTimeout = 6000
                 readTimeout = 6000
                 instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "OneGuard-MultiStream/1.1")
+                setRequestProperty("User-Agent", "OneGuard-MultiStream/1.2")
             }
             contentLen = headConn.contentLengthLong
             supportsRanges = headConn.getHeaderField("Accept-Ranges")
                 ?.contains("bytes", ignoreCase = true) == true
         } catch (_: Exception) {
-            // Fall back to single-stream GET
         } finally {
             headConn?.disconnect()
         }
@@ -210,18 +368,24 @@ class MultiStreamDownloader(private val context: Context) {
                 StreamProgress(i + 1, b, chunkTotal, (b * 8.0) / (elapsedSec * 1_000_000.0))
             }
             val totalDone = streamList.sumOf { it.downloadedBytes }
-            val prog = if (contentLen > 0) (totalDone.toFloat() / contentLen).coerceIn(0f, 1f) else 0f
+            val ok = done && err.isBlank()
+            val prog = when {
+                ok -> 1f
+                done -> 0f
+                contentLen > 0 -> (totalDone.toFloat() / contentLen).coerceIn(0f, 0.99f)
+                else -> 0f
+            }
             return MultiStreamDownloadReport(
                 url = urlStr,
                 running = !done,
-                success = done && err.isBlank(),
+                success = ok,
                 streamCount = useStreams,
                 rangeSupported = supportsRanges,
                 totalBytes = contentLen.coerceAtLeast(totalDone),
                 downloadedBytes = totalDone,
                 aggregateMbps = (totalDone * 8.0) / (elapsedSec * 1_000_000.0),
-                progress = if (done && err.isBlank()) 1f else prog,
-                savedPath = if (done && err.isBlank()) targetFile.absolutePath else "",
+                progress = prog,
+                savedPath = if (ok) targetFile.absolutePath else "",
                 streams = streamList,
                 error = err
             )
@@ -234,7 +398,7 @@ class MultiStreamDownloader(private val context: Context) {
                     connectTimeout = 7000
                     readTimeout = 15000
                     instanceFollowRedirects = true
-                    setRequestProperty("User-Agent", "OneGuard-MultiStream/1.1")
+                    setRequestProperty("User-Agent", "OneGuard-MultiStream/1.2")
                 }
                 if (conn.responseCode !in 200..299) {
                     val fail = snapshot(true, "HTTP ${conn.responseCode}")
@@ -242,12 +406,13 @@ class MultiStreamDownloader(private val context: Context) {
                     return@withContext fail
                 }
                 if (contentLen <= 0) contentLen = conn.contentLengthLong
-                val buf = ByteArray(32768)
+                val buf = ByteArray(65536)
                 FileOutputStream(targetFile).use { fos ->
                     conn.inputStream.use { input ->
                         while (true) {
                             val r = input.read(buf)
                             if (r <= 0) break
+                            throttle.acquire(r)
                             fos.write(buf, 0, r)
                             perStreamBytes.addAndGet(0, r.toLong())
                             val now = System.nanoTime()
@@ -270,7 +435,6 @@ class MultiStreamDownloader(private val context: Context) {
             }
         }
 
-        // Parallel HTTP Range chunk download
         try {
             val partFile = File(outDir, "$fileName.part")
             RandomAccessFile(partFile, "rw").use { it.setLength(contentLen) }
@@ -289,7 +453,7 @@ class MultiStreamDownloader(private val context: Context) {
                                 readTimeout = 15000
                                 instanceFollowRedirects = true
                                 setRequestProperty("Range", "bytes=$rangeStart-$rangeEnd")
-                                setRequestProperty("User-Agent", "OneGuard-MultiStream/1.1")
+                                setRequestProperty("User-Agent", "OneGuard-MultiStream/1.2")
                             }
                             if (conn.responseCode != HttpURLConnection.HTTP_PARTIAL &&
                                 conn.responseCode != HttpURLConnection.HTTP_OK
@@ -297,7 +461,7 @@ class MultiStreamDownloader(private val context: Context) {
                                 synchronized(errors) { errors.add("Stream ${idx + 1}: HTTP ${conn.responseCode}") }
                                 return@async
                             }
-                            val buf = ByteArray(32768)
+                            val buf = ByteArray(65536)
                             var offset = rangeStart
                             RandomAccessFile(partFile, "rw").use { raf ->
                                 raf.seek(offset)
@@ -305,6 +469,7 @@ class MultiStreamDownloader(private val context: Context) {
                                     while (true) {
                                         val r = input.read(buf)
                                         if (r <= 0) break
+                                        throttle.acquire(r)
                                         raf.write(buf, 0, r)
                                         offset += r
                                         perStreamBytes.addAndGet(idx, r.toLong())

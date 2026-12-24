@@ -160,18 +160,35 @@ class GuardVpnService : VpnService() {
 
                 VpnMode.APP_FIREWALL -> {
                     if (blockedPkgs.isEmpty()) {
-                        builder.addAllowedApplication(packageName)
-                    } else {
-                        var addedAny = false
-                        blockedPkgs.forEach { pkg ->
-                            try {
-                                builder.addAllowedApplication(pkg)
-                                addedAny = true
-                            } catch (_: PackageManager.NameNotFoundException) {}
-                        }
-                        if (!addedAny) {
-                            builder.addAllowedApplication(packageName)
-                        }
+                        _status.value = VpnRuntimeStatus(
+                            running = false,
+                            mode = mode,
+                            activeResolver = resolver,
+                            dohEnabled = doh,
+                            blockedAppsCount = 0,
+                            lastError = "Select at least 1 app in Firewall → Apps to block first."
+                        )
+                        stopSelf()
+                        return
+                    }
+                    var addedAny = false
+                    blockedPkgs.forEach { pkg ->
+                        try {
+                            builder.addAllowedApplication(pkg)
+                            addedAny = true
+                        } catch (_: PackageManager.NameNotFoundException) {}
+                    }
+                    if (!addedAny) {
+                        _status.value = VpnRuntimeStatus(
+                            running = false,
+                            mode = mode,
+                            activeResolver = resolver,
+                            dohEnabled = doh,
+                            blockedAppsCount = 0,
+                            lastError = "None of the selected apps are currently installed."
+                        )
+                        stopSelf()
+                        return
                     }
                     builder.addRoute("0.0.0.0", 0)
                     builder.addAddress(VPN_CLIENT_IP6, 128)

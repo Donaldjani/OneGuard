@@ -374,8 +374,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         app.scanHistoryStore.clear()
     }
 
+    private var selectedSimSubId: Int? = null
+
+    fun selectSim(subscriptionId: Int) {
+        selectedSimSubId = subscriptionId
+        refreshCellular()
+    }
+
     fun refreshCellular() {
-        _cellularSnapshot.value = cellularMonitor.readSnapshot()
+        _cellularSnapshot.value = cellularMonitor.readSnapshot(selectedSimSubId)
     }
 
     fun runWifiAudit(triggerScan: Boolean = true, recordHistory: Boolean = true) {
@@ -512,10 +519,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun downloadFileMultiStream(url: String, streams: Int) {
+    fun downloadFileMultiStream(url: String, streams: Int, maxMbps: Int = 0) {
         if (_downloadReport.value?.running == true) return
         viewModelScope.launch {
-            multiDownloader.downloadFile(rawUrl = url, requestedStreams = streams) { report ->
+            multiDownloader.downloadFile(rawUrl = url, requestedStreams = streams, maxMbps = maxMbps) { report ->
                 _downloadReport.value = report
             }
         }

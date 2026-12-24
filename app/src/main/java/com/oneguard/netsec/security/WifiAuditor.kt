@@ -592,5 +592,24 @@ class WifiAuditor(
                     }
             } ?: 36
         }
+
+        /** Returns interference score (0 = empty, 100 = heavily congested) for non-overlapping 2.4 GHz channels 1, 6, 11. */
+        fun channelScores24Ghz(aps: List<NearbyAp>): List<Triple<Int, Int, Int>> {
+            val bandAps = aps.filter { it.frequencyMhz in 2400..2500 && it.channel > 0 }
+            val candidates = listOf(1, 6, 11)
+            val raw = candidates.map { ch ->
+                val score = bandAps.sumOf { ap ->
+                    val dist = kotlin.math.abs(ap.channel - ch)
+                    if (dist <= 4) (5 - dist) * (ap.rssi + 100).coerceAtLeast(1) else 0
+                }
+                val overlappingCount = bandAps.count { kotlin.math.abs(it.channel - ch) <= 4 }
+                Triple(ch, score, overlappingCount)
+            }
+            val maxScore = raw.maxOfOrNull { it.second }?.coerceAtLeast(1) ?: 1
+            return raw.map { (ch, s, cnt) ->
+                val pct = if (s == 0) 0 else ((s.toFloat() / maxScore) * 100f).toInt().coerceIn(8, 100)
+                Triple(ch, pct, cnt)
+            }
+        }
     }
 }

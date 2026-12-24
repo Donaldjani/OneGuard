@@ -90,7 +90,7 @@ fun DiagnosticsScreen(
     onRunTraceroute: (String) -> Unit,
     onCompareDns: (String) -> Unit,
     onRunMultiSpeed: (Int) -> Unit,
-    onDownloadMultiStream: (String, Int) -> Unit,
+    onDownloadMultiStream: (String, Int, Int) -> Unit,
     onTestProxy: (ProxyProtocol, String, Int, String, String) -> Unit,
     onCheckCurrentExit: () -> Unit,
     onCheckPublicIp: () -> Unit,
@@ -149,9 +149,10 @@ private fun MultiStreamSpeedAndDownloadTab(
     speedReport: MultiStreamSpeedReport?,
     dlReport: MultiStreamDownloadReport?,
     onRunSpeed: (Int) -> Unit,
-    onDownload: (String, Int) -> Unit
+    onDownload: (String, Int, Int) -> Unit
 ) {
     var streamCount by remember { mutableIntStateOf(4) }
+    var throttleMbps by remember { mutableIntStateOf(0) } // 0 = Unlimited
     var urlInput by remember { mutableStateOf("") }
 
     LazyColumn(
@@ -200,18 +201,20 @@ private fun MultiStreamSpeedAndDownloadTab(
                     LinearProgressIndicator(
                         progress = { speedReport.progress },
                         modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
-                        color = GuardColors.Safe,
+                        color = if (speedReport.error.isNotBlank()) GuardColors.Critical else GuardColors.Safe,
                         trackColor = GuardColors.Border
                     )
                     Spacer(Modifier.height(8.dp))
+                    val latText = if (speedReport.latencyMs >= 0.0) "${"%.0f".format(speedReport.latencyMs)} ms" else "—"
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Bottom) {
                         Column {
-                            Text("${"%.1f".format(speedReport.aggregateMbps)} Mbps", color = GuardColors.Safe, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
-                            Text("Peak: ${"%.1f".format(speedReport.peakMbps)} Mbps · Latency: ${"%.0f".format(speedReport.latencyMs)} ms", color = GuardColors.TextSecondary, fontSize = 11.sp)
+                            Text("${"%.1f".format(speedReport.aggregateMbps)} Mbps", color = if (speedReport.error.isNotBlank()) GuardColors.Critical else GuardColors.Safe, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
+                            Text("Peak: ${"%.1f".format(speedReport.peakMbps)} Mbps · Latency: $latText · ${speedReport.serverLabel}", color = GuardColors.TextSecondary, fontSize = 11.sp)
                         }
                         Text("${"%.1f".format(speedReport.totalBytes / 1_048_576.0)} MB", color = GuardColors.Info, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                     if (speedReport.error.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
                         Text(speedReport.error, color = GuardColors.Critical, fontSize = 11.sp)
                     }
                     if (speedReport.streams.isNotEmpty()) {
@@ -257,14 +260,45 @@ private fun MultiStreamSpeedAndDownloadTab(
                     )
                 )
                 Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Speed Cap:", color = GuardColors.TextSecondary, fontSize = 11.sp)
+                    listOf(0 to "Max", 50 to "50M", 25 to "25M", 10 to "10M", 5 to "5M", 2 to "2M", 1 to "1M").forEach { (cap, label) ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (throttleMbps == cap) GuardColors.InfoBg else GuardColors.SurfaceElevated)
+                                .clickable { throttleMbps = cap }
+                                .padding(horizontal = 9.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (throttleMbps == cap) GuardColors.Info else GuardColors.TextSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Uses parallel Range chunks + 64KB buffers to maximize available bandwidth (carrier/server caps cannot be bypassed outside the device).",
+                    color = GuardColors.TextMuted,
+                    fontSize = 10.sp
+                )
+                Spacer(Modifier.height(8.dp))
                 Button(
-                    onClick = { if (urlInput.isNotBlank()) onDownload(urlInput, streamCount) },
+                    onClick = { if (urlInput.isNotBlank()) onDownload(urlInput, streamCount, throttleMbps) },
                     enabled = dlReport?.running != true && urlInput.isNotBlank(),
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = GuardColors.Info, contentColor = GuardColors.Background)
                 ) {
-                    Text(if (dlReport?.running == true) "Downloading (${dlReport.streamCount} streams)…" else "Download with $streamCount Streams", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    val capTxt = if (throttleMbps > 0) " · cap ${throttleMbps} Mbps" else " · Max speed"
+                    Text(if (dlReport?.running == true) "Downloading (${dlReport.streamCount} streams)…" else "Download ($streamCount streams$capTxt)", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                 }
                 if (dlReport != null) {
                     Spacer(Modifier.height(8.dp))

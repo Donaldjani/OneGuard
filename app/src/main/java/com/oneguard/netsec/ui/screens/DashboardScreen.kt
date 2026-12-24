@@ -86,8 +86,10 @@ fun DashboardScreen(
     onSelectMode: (VpnMode) -> Unit,
     onToggleTheme: () -> Unit,
     onToggleAlerts: (Boolean) -> Unit,
+    onSelectSim: (Int) -> Unit,
     onRefreshCellular: () -> Unit,
     onOpenMobileNetworkSettings: () -> Unit,
+    onOpenOperatorSettings: () -> Unit,
     onOpenAirplaneSettings: () -> Unit,
     onOpenWifiCallingSettings: () -> Unit,
     onRequestBatteryOptimization: () -> Unit,
@@ -346,6 +348,28 @@ fun DashboardScreen(
                     }
                 }
                 Spacer(Modifier.height(8.dp))
+                // Dual-SIM selector chips
+                if (cellular.availableSims.size > 1) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        cellular.availableSims.forEach { sim ->
+                            val selected = sim.subscriptionId == cellular.selectedSubscriptionId
+                            OutlinedButton(
+                                onClick = { onSelectSim(sim.subscriptionId) },
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, if (selected) GuardColors.Safe else GuardColors.Border),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = "${sim.displayName}: ${sim.carrierName.ifBlank { "Carrier" }.take(12)}",
+                                    color = if (selected) GuardColors.Safe else GuardColors.TextSecondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -374,19 +398,57 @@ fun DashboardScreen(
                 Spacer(Modifier.height(6.dp))
                 KeyValueRow("Channel / Tower", cellular.bandOrChannel)
                 KeyValueRow("Quality (RSRQ/SINR)", cellular.rsrqOrSinr)
+                if (cellular.visibleTowers.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text("Visible Cell Towers (${cellular.visibleTowers.size})", color = GuardColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    cellular.visibleTowers.take(4).forEach { tower ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${tower.tech} · ${tower.channelLabel}" + if (tower.registered) " (SERVING)" else "",
+                                color = if (tower.registered) GuardColors.Safe else GuardColors.TextSecondary,
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "${tower.dbm} dBm",
+                                color = riskColor(tower.qualityLevel),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
                 Spacer(Modifier.height(4.dp))
-                Text(cellular.note, color = GuardColors.TextMuted, fontSize = 11.sp, lineHeight = 15.sp)
-                Spacer(Modifier.height(10.dp))
+                Text(cellular.note, color = GuardColors.TextMuted, fontSize = 10.sp, lineHeight = 14.sp)
+                Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(
                         onClick = onOpenMobileNetworkSettings,
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(9.dp),
+                        border = BorderStroke(1.dp, GuardColors.Info),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+                    ) {
+                        Text("5G / 4G Mode", color = GuardColors.Info, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = onOpenOperatorSettings,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(9.dp),
                         border = BorderStroke(1.dp, GuardColors.BorderBright),
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
                     ) {
-                        Text("5G/4G", color = GuardColors.TextPrimary, fontSize = 11.sp, maxLines = 1)
+                        Text("Pick Carrier", color = GuardColors.TextPrimary, fontSize = 11.sp, maxLines = 1)
                     }
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(
                         onClick = onOpenAirplaneSettings,
                         modifier = Modifier.weight(1f),
@@ -395,8 +457,8 @@ fun DashboardScreen(
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
                     ) {
                         Icon(Icons.Rounded.AirplanemodeActive, contentDescription = null, tint = GuardColors.Info, modifier = Modifier.size(14.dp))
-                        Spacer(Modifier.width(3.dp))
-                        Text("Reset", color = GuardColors.TextPrimary, fontSize = 11.sp, maxLines = 1)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Reset Modem", color = GuardColors.TextPrimary, fontSize = 11.sp, maxLines = 1)
                     }
                     OutlinedButton(
                         onClick = onOpenWifiCallingSettings,
@@ -406,10 +468,12 @@ fun DashboardScreen(
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
                     ) {
                         Icon(Icons.Rounded.WifiCalling, contentDescription = null, tint = GuardColors.Safe, modifier = Modifier.size(14.dp))
-                        Spacer(Modifier.width(3.dp))
-                        Text("Wi-Fi Call", color = GuardColors.TextPrimary, fontSize = 11.sp, maxLines = 1)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Wi-Fi Calling", color = GuardColors.TextPrimary, fontSize = 11.sp, maxLines = 1)
                     }
                 }
+                Spacer(Modifier.height(4.dp))
+                Text("Power-user tip: Dial *#*#4636#*#* in Phone app → Phone info to lock NR-only or LTE-only.", color = GuardColors.TextMuted, fontSize = 9.sp)
             }
         }
 
