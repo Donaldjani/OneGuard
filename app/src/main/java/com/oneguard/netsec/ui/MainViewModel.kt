@@ -507,7 +507,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val lh = app.linkWatchdog.snapshot.value
         val st = vpnStatus.value
         return buildString {
-            appendLine("OneGuard v1.5.0 Diagnostics")
+            appendLine("OneGuard v1.5.1 Diagnostics")
             appendLine("Device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} (SDK ${android.os.Build.VERSION.SDK_INT})")
             appendLine("VPN: running=${st.running}, mode=${st.mode.name}, lastError=${st.lastError ?: "none"}")
             appendLine("Links: wifi=${lh.wifiAvailable}(${lh.wifiInterface} ${lh.wifiDownMbps}M) cell=${lh.cellularAvailable}(${lh.cellularInterface} ${lh.cellularDownMbps}M)")

@@ -627,13 +627,20 @@ class GuardVpnService : VpnService() {
         )
     }
 
+    override fun onCreate() {
+        super.onCreate()
+        ServiceBlackBox.log(this, "SVC_ONCREATE")
+    }
+
     override fun onRevoke() {
+        ServiceBlackBox.log(this, "SVC_REVOKE")
         stopShield()
         stopForegroundSafe()
         super.onRevoke()
     }
 
     override fun onDestroy() {
+        ServiceBlackBox.log(this, "SVC_DESTROY")
         stopShield()
         stopForegroundSafe()
         try { dnsWorkers.shutdownNow() } catch (_: Throwable) {}
@@ -655,18 +662,41 @@ class GuardVpnService : VpnService() {
         private val _status = MutableStateFlow(VpnRuntimeStatus())
         val status: StateFlow<VpnRuntimeStatus> = _status.asStateFlow()
 
+        fun reportUiEvent(context: Context, event: String, visibleError: String? = null) {
+            ServiceBlackBox.log(context, event)
+            if (visibleError != null) {
+                _status.value = _status.value.copy(running = false, lastError = visibleError)
+            }
+        }
+
         fun start(context: Context) {
+            val intent = Intent(context, GuardVpnService::class.java).apply { action = ACTION_START }
             try {
-                val intent = Intent(context, GuardVpnService::class.java).apply { action = ACTION_START }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    context.startForegroundService(intent)
+                ServiceBlackBox.log(context, "UI_START_FGS api=${Build.VERSION.SDK_INT}")
+                _status.value = _status.value.copy(lastError = "Starting shield…")
+                val cn = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    try {
+                        context.startForegroundService(intent)
+                    } catch (fgsErr: Throwable) {
+                        ServiceBlackBox.log(context, "UI_FGS_ERR ${fgsErr.javaClass.simpleName}: ${fgsErr.message}")
+                        context.startService(intent)
+                    }
                 } else {
                     context.startService(intent)
                 }
+                ServiceBlackBox.log(context, "UI_START_RET cn=${cn?.shortClassName ?: "NULL"}")
+                if (cn == null) {
+                    _status.value = _status.value.copy(
+                        running = false,
+                        lastError = "Android returned null starting GuardVpnService. Tap Diagnostics Log below."
+                    )
+                }
             } catch (t: Throwable) {
+                val msg = "Unable to start VPN service: ${t.javaClass.simpleName}: ${t.message}"
+                ServiceBlackBox.log(context, "UI_START_FAIL $msg")
                 _status.value = _status.value.copy(
                     running = false,
-                    lastError = "Unable to start VPN service: ${t.javaClass.simpleName}: ${t.message}"
+                    lastError = msg
                 )
             }
         }

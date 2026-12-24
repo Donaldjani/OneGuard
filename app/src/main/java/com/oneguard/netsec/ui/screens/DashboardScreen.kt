@@ -90,6 +90,7 @@ fun DashboardScreen(
     onShareCrash: (String) -> Unit = {},
     onDismissCrash: () -> Unit = {},
     onShareDiagnostics: () -> Unit = {},
+    onOpenVpnSettings: () -> Unit = {},
     onToggleVpn: () -> Unit,
     onSelectMode: (VpnMode) -> Unit,
     onToggleTheme: () -> Unit,
@@ -128,7 +129,7 @@ fun DashboardScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "OneGuard v1.5",
+                        text = "OneGuard v1.5.1",
                         color = GuardColors.TextPrimary,
                         fontSize = 22.sp,
                         fontWeight = FontWeight.ExtraBold
@@ -263,18 +264,12 @@ fun DashboardScreen(
                         )
                         if (!vpnStatus.lastError.isNullOrBlank()) {
                             Spacer(Modifier.height(4.dp))
-                            Text(vpnStatus.lastError, color = GuardColors.Critical, fontSize = 11.sp)
-                            Spacer(Modifier.height(4.dp))
-                            OutlinedButton(
-                                onClick = onShareDiagnostics,
-                                shape = RoundedCornerShape(8.dp),
-                                border = BorderStroke(1.dp, GuardColors.Critical.copy(alpha = 0.6f)),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                            ) {
-                                Icon(Icons.Rounded.Share, contentDescription = null, tint = GuardColors.Critical, modifier = Modifier.size(12.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Share Diagnostics Log", color = GuardColors.Critical, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                            }
+                            Text(
+                                text = vpnStatus.lastError,
+                                color = if (vpnStatus.lastError.startsWith("Starting")) GuardColors.Info else GuardColors.Critical,
+                                fontSize = 11.sp,
+                                lineHeight = 14.sp
+                            )
                         }
                         Spacer(Modifier.height(10.dp))
                         Button(
@@ -298,6 +293,33 @@ fun DashboardScreen(
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 13.sp
                             )
+                        }
+                        if (!vpnStatus.running) {
+                            Spacer(Modifier.height(6.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedButton(
+                                    onClick = onShareDiagnostics,
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, GuardColors.BorderBright),
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Share, contentDescription = null, tint = GuardColors.Info, modifier = Modifier.size(12.dp))
+                                    Spacer(Modifier.width(3.dp))
+                                    Text("Shield Log", color = GuardColors.Info, fontSize = 10.sp, maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = onOpenVpnSettings,
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, GuardColors.BorderBright),
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Settings, contentDescription = null, tint = GuardColors.TextSecondary, modifier = Modifier.size(12.dp))
+                                    Spacer(Modifier.width(3.dp))
+                                    Text("VPN Settings", color = GuardColors.TextPrimary, fontSize = 10.sp, maxLines = 1)
+                                }
+                            }
                         }
                     }
                 }

@@ -201,20 +201,42 @@ class MainActivity : FragmentActivity() {
                 val wolMessage by viewModel.wolMessage.collectAsStateWithLifecycle()
 
                 val vpnConsentLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-                    if (result.resultCode == RESULT_OK) GuardVpnService.start(this)
+                    if (result.resultCode == RESULT_OK) {
+                        GuardVpnService.reportUiEvent(this, "UI_CONSENT_OK")
+                        GuardVpnService.start(this)
+                    } else {
+                        GuardVpnService.reportUiEvent(
+                            this,
+                            "UI_CONSENT_CANCEL code=${result.resultCode}",
+                            "VPN permission cancelled or blocked (code ${result.resultCode}). Check Settings → VPN for another active/Always-on VPN or screen overlay."
+                        )
+                    }
                 }
 
                 fun launchVpnSafely() {
                     try {
                         val prep = VpnService.prepare(this)
-                        if (prep != null) vpnConsentLauncher.launch(prep) else GuardVpnService.start(this)
-                    } catch (_: Throwable) {
-                        GuardVpnService.start(this)
+                        if (prep != null) {
+                            GuardVpnService.reportUiEvent(this, "UI_PREP_INTENT pkg=${prep.`package` ?: prep.component?.packageName}")
+                            vpnConsentLauncher.launch(prep)
+                        } else {
+                            GuardVpnService.reportUiEvent(this, "UI_PREP_NULL (already prepared)")
+                            GuardVpnService.start(this)
+                        }
+                    } catch (t: Throwable) {
+                        GuardVpnService.reportUiEvent(
+                            this,
+                            "UI_PREP_ERR ${t.javaClass.simpleName}: ${t.message}",
+                            "VPN prepare failed: ${t.javaClass.simpleName}: ${t.message}"
+                        )
                     }
                 }
 
-                val notifPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-                    launchVpnSafely()
+                val notifPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+                    GuardVpnService.reportUiEvent(this, "UI_NOTIF_RESULT granted=$granted")
+                    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                        launchVpnSafely()
+                    }, 120L)
                 }
                 val locationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
                     viewModel.runWifiAudit(triggerScan = true)
@@ -225,12 +247,15 @@ class MainActivity : FragmentActivity() {
                 }
 
                 fun startShieldWithPermissions() {
+                    GuardVpnService.reportUiEvent(this, "UI_TAP_ENABLE sdk=${Build.VERSION.SDK_INT}")
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                         ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
                     ) {
                         try {
+                            GuardVpnService.reportUiEvent(this, "UI_NOTIF_PROMPT")
                             notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        } catch (_: Throwable) {
+                        } catch (t: Throwable) {
+                            GuardVpnService.reportUiEvent(this, "UI_NOTIF_ERR ${t.javaClass.simpleName}")
                             launchVpnSafely()
                         }
                     } else {
@@ -336,6 +361,7 @@ class MainActivity : FragmentActivity() {
                                 onShareCrash = { shareText(it, "text/plain", "OneGuard Crash Report") },
                                 onDismissCrash = { viewModel.dismissLastCrash() },
                                 onShareDiagnostics = { shareText(viewModel.getDiagnosticReport(), "text/plain", "OneGuard Diagnostics") },
+                                onOpenVpnSettings = { openSettingsSafe(Settings.ACTION_VPN_SETTINGS) },
                                 onToggleVpn = {
                                     if (vpnStatus.running) GuardVpnService.stop(this@MainActivity)
                                     else startShieldWithPermissions()
