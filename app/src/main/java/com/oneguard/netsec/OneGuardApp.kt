@@ -34,6 +34,9 @@ class OneGuardApp : Application() {
     lateinit var linkWatchdog: LinkHealthWatchdog
         private set
 
+    lateinit var adaptiveEngine: com.oneguard.netsec.security.AdaptiveThreatEngine
+        private set
+
     override fun onCreate() {
         super.onCreate()
         com.oneguard.netsec.util.CrashReporter.install(this)
@@ -51,6 +54,7 @@ class OneGuardApp : Application() {
         scanHistoryStore = ScanHistoryStore(prefs)
         alertNotifier = AlertNotifier(this, prefs)
         idsEngine = IdsEngine()
+        adaptiveEngine = com.oneguard.netsec.security.AdaptiveThreatEngine(prefs.adaptiveModelJson)
         linkWatchdog = LinkHealthWatchdog(this).also {
             try { it.start() } catch (_: Throwable) {}
         }

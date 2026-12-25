@@ -97,6 +97,19 @@ class MainActivity : FragmentActivity() {
             }
         } else if (requestCode == REQ_PICK_APK && resultCode == RESULT_OK) {
             data?.data?.let { uri -> viewModel.scanApkFile(uri) }
+        } else if (requestCode == REQ_SHRED_FILES && resultCode == RESULT_OK && data != null) {
+            val uris = mutableListOf<Uri>()
+            val clip = data.clipData
+            if (clip != null) {
+                for (i in 0 until clip.itemCount) {
+                    clip.getItemAt(i)?.uri?.let { uris += it }
+                }
+            } else {
+                data.data?.let { uris += it }
+            }
+            if (uris.isNotEmpty()) viewModel.queueShredUris(uris)
+        } else if (requestCode == REQ_SCAN_JUNK_FOLDER && resultCode == RESULT_OK) {
+            data?.data?.let { treeUri -> viewModel.scanFolderForJunk(treeUri) }
         }
     }
 
@@ -169,6 +182,8 @@ class MainActivity : FragmentActivity() {
         const val REQ_LOCATION = 1003
         const val REQ_BLE = 1004
         const val REQ_PICK_APK = 1005
+        const val REQ_SHRED_FILES = 1006
+        const val REQ_SCAN_JUNK_FOLDER = 1007
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -299,6 +314,18 @@ class MainActivity : FragmentActivity() {
                 val appThreatScanning by viewModel.appThreatScanning.collectAsStateWithLifecycle()
                 val apkScanReport by viewModel.apkScanReport.collectAsStateWithLifecycle()
                 val apkScanning by viewModel.apkScanning.collectAsStateWithLifecycle()
+                val deviceTelemetry by viewModel.deviceTelemetry.collectAsStateWithLifecycle()
+                val optimizeMessage by viewModel.optimizeMessage.collectAsStateWithLifecycle()
+                val optimizing by viewModel.optimizing.collectAsStateWithLifecycle()
+                val shredResults by viewModel.shredResults.collectAsStateWithLifecycle()
+                val pendingShredUris by viewModel.pendingShredUris.collectAsStateWithLifecycle()
+                val shredding by viewModel.shredding.collectAsStateWithLifecycle()
+                val shredMessage by viewModel.shredMessage.collectAsStateWithLifecycle()
+                val junkReport by viewModel.junkReport.collectAsStateWithLifecycle()
+                val junkScanning by viewModel.junkScanning.collectAsStateWithLifecycle()
+                val adaptiveStats by viewModel.adaptiveStats.collectAsStateWithLifecycle()
+                val adaptiveEval by viewModel.adaptiveEval.collectAsStateWithLifecycle()
+                val trainingRunning by viewModel.trainingRunning.collectAsStateWithLifecycle()
 
                 fun switchModeAndStart(mode: VpnMode) {
                     viewModel.setVpnMode(mode)
@@ -339,6 +366,18 @@ class MainActivity : FragmentActivity() {
                         appThreatScanning = appThreatScanning,
                         apkScanReport = apkScanReport,
                         apkScanning = apkScanning,
+                        deviceTelemetry = deviceTelemetry,
+                        optimizeMessage = optimizeMessage,
+                        optimizing = optimizing,
+                        shredResults = shredResults,
+                        pendingShredUris = pendingShredUris,
+                        shredding = shredding,
+                        shredMessage = shredMessage,
+                        junkReport = junkReport,
+                        junkScanning = junkScanning,
+                        adaptiveStats = adaptiveStats,
+                        adaptiveEval = adaptiveEval,
+                        trainingRunning = trainingRunning,
                         appUsage = appUsage,
                         hasUsageAccess = hasUsageAccess,
                         bleTrackers = bleTrackers,
@@ -358,6 +397,23 @@ class MainActivity : FragmentActivity() {
                         onOpenAppInfo = { pkg -> openAppDetailsFor(pkg) },
                         onToggleRealtimeAppScan = { viewModel.setRealtimeAppScan(it) },
                         onTogglePostureAlerts = { viewModel.setPostureAlerts(it) },
+                        onSetShredMode = { viewModel.setShredMode(it) },
+                        onPickFilesToShred = { launchShredFilesPicker() },
+                        onPickFolderForJunk = { launchJunkFolderPicker() },
+                        onQueueShredUris = { uris -> viewModel.queueShredUris(uris) },
+                        onConfirmPendingShred = { viewModel.confirmPendingShred() },
+                        onCancelPendingShred = { viewModel.cancelPendingShred() },
+                        onShredCacheAndLogs = { clearLogs -> viewModel.shredOneGuardCacheAndLogs(clearLogs) },
+                        onApplyOptimizerProfile = { viewModel.applyOptimizerProfile(it) },
+                        onRefreshTelemetry = { viewModel.refreshDeviceTelemetry() },
+                        onRunDeepOptimize = { viewModel.runDeepOptimize() },
+                        onSetAdaptiveSensitivity = { viewModel.setAdaptiveSensitivity(it) },
+                        onToggleAutoTrain = { viewModel.setAutoTrainEnabled(it) },
+                        onTrainModelNow = { viewModel.trainAdaptiveModelNow() },
+                        onEvaluateDomainAdaptive = { viewModel.evaluateDomainAdaptive(it) },
+                        onTrainDomainFeedback = { dom, threat -> viewModel.trainDomainFeedback(dom, threat) },
+                        onExportAdaptiveModel = { shareText(viewModel.exportAdaptiveModelJson(), "application/json", "OneGuard Adaptive Model") },
+                        onResetAdaptiveModel = { viewModel.resetAdaptiveModel() },
                         onSelectProfile = { viewModel.selectNetworkProfile(it) },
                         onActivateLockdown = {
                             viewModel.activateLockdownPreset()
@@ -584,6 +640,29 @@ class MainActivity : FragmentActivity() {
                 putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/vnd.android.package-archive", "application/octet-stream"))
             }
             startActivityForResult(intent, REQ_PICK_APK)
+        } catch (_: Throwable) {}
+    }
+
+    @Suppress("DEPRECATION")
+    private fun launchShredFilesPicker() {
+        try {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            }
+            startActivityForResult(intent, REQ_SHRED_FILES)
+        } catch (_: Throwable) {}
+    }
+
+    @Suppress("DEPRECATION")
+    private fun launchJunkFolderPicker() {
+        try {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            }
+            startActivityForResult(intent, REQ_SCAN_JUNK_FOLDER)
         } catch (_: Throwable) {}
     }
 

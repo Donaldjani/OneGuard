@@ -9,6 +9,8 @@ import android.os.PowerManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.oneguard.netsec.OneGuardApp
+import com.oneguard.netsec.data.AdaptiveModelStats
+import com.oneguard.netsec.data.AdaptiveSensitivity
 import com.oneguard.netsec.data.ApkScanReport
 import com.oneguard.netsec.data.AppDataUsageItem
 import com.oneguard.netsec.data.AppThreatItem
@@ -16,15 +18,19 @@ import com.oneguard.netsec.data.BleTrackerItem
 import com.oneguard.netsec.data.BlockCategory
 import com.oneguard.netsec.data.BlockDecision
 import com.oneguard.netsec.data.DevicePostureReport
+import com.oneguard.netsec.data.DeviceTelemetry
 import com.oneguard.netsec.data.DnsCompareReport
 import com.oneguard.netsec.data.DnsResolver
+import com.oneguard.netsec.data.DomainRiskEvaluation
 import com.oneguard.netsec.data.FullSuiteScanSummary
 import com.oneguard.netsec.data.HeaderAuditReport
 import com.oneguard.netsec.data.IdsAnomaly
 import com.oneguard.netsec.data.InstalledAppInfo
+import com.oneguard.netsec.data.JunkScanReport
 import com.oneguard.netsec.data.LanDevice
 import com.oneguard.netsec.data.LinkHealthSnapshot
 import com.oneguard.netsec.data.NetworkProfile
+import com.oneguard.netsec.data.OptimizerProfile
 import com.oneguard.netsec.data.PhishingScanReport
 import com.oneguard.netsec.data.PingReport
 import com.oneguard.netsec.data.PrivacyScorecard
@@ -34,6 +40,8 @@ import com.oneguard.netsec.data.RouterCheckReport
 import com.oneguard.netsec.data.RuleSource
 import com.oneguard.netsec.data.ScanHistoryEntry
 import com.oneguard.netsec.data.ShieldSelfTestReport
+import com.oneguard.netsec.data.ShredFileResult
+import com.oneguard.netsec.data.ShredMode
 import com.oneguard.netsec.data.ThemeMode
 import com.oneguard.netsec.data.TlsInspectionReport
 import com.oneguard.netsec.data.TracerouteReport
@@ -50,6 +58,7 @@ import com.oneguard.netsec.security.BleTrackerScanner
 import com.oneguard.netsec.security.CellularMonitor
 import com.oneguard.netsec.security.CellularSignalSnapshot
 import com.oneguard.netsec.security.DataUsageAuditor
+import com.oneguard.netsec.security.DeviceOptimizer
 import com.oneguard.netsec.security.DevicePostureAuditor
 import com.oneguard.netsec.security.DiagnosticsEngine
 import com.oneguard.netsec.security.EncryptedBackup
@@ -61,6 +70,7 @@ import com.oneguard.netsec.security.PhishingScanner
 import com.oneguard.netsec.security.ProxyProtocol
 import com.oneguard.netsec.security.ResidentialProxyTestReport
 import com.oneguard.netsec.security.ResidentialProxyTester
+import com.oneguard.netsec.security.SecureFileShredder
 import com.oneguard.netsec.security.ShieldSelfTest
 import com.oneguard.netsec.security.SpeedNotificationService
 import com.oneguard.netsec.security.WifiAuditor
@@ -89,6 +99,10 @@ data class GuardConfigUiState(
     val realtimeAppScanEnabled: Boolean = true,
     val postureAlertsEnabled: Boolean = true,
     val lastFullScanAtMs: Long = 0L,
+    val shredMode: ShredMode = ShredMode.DOD_3PASS,
+    val optimizerProfile: OptimizerProfile = OptimizerProfile.BALANCED,
+    val adaptiveSensitivity: AdaptiveSensitivity = AdaptiveSensitivity.BALANCED,
+    val autoTrainEnabled: Boolean = true,
     val networkProfile: NetworkProfile = NetworkProfile.AUTO,
     val snoozeUntilMs: Long = 0L,
     val vpnMode: VpnMode = VpnMode.DNS_SHIELD,
@@ -252,6 +266,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _fullScanning = MutableStateFlow(false)
     val fullScanning: StateFlow<Boolean> = _fullScanning.asStateFlow()
 
+    // v1.9.0 Shredder, Optimizer & Adaptive Trainer states
+    private val _deviceTelemetry = MutableStateFlow(DeviceOptimizer.readTelemetry(app))
+    val deviceTelemetry: StateFlow<DeviceTelemetry> = _deviceTelemetry.asStateFlow()
+    private val _optimizeMessage = MutableStateFlow<String?>(null)
+    val optimizeMessage: StateFlow<String?> = _optimizeMessage.asStateFlow()
+    private val _optimizing = MutableStateFlow(false)
+    val optimizing: StateFlow<Boolean> = _optimizing.asStateFlow()
+
+    private val _shredResults = MutableStateFlow<List<ShredFileResult>>(emptyList())
+    val shredResults: StateFlow<List<ShredFileResult>> = _shredResults.asStateFlow()
+    private val _pendingShredUris = MutableStateFlow<List<android.net.Uri>>(emptyList())
+    val pendingShredUris: StateFlow<List<android.net.Uri>> = _pendingShredUris.asStateFlow()
+    private val _shredding = MutableStateFlow(false)
+    val shredding: StateFlow<Boolean> = _shredding.asStateFlow()
+    private val _shredMessage = MutableStateFlow<String?>(null)
+    val shredMessage: StateFlow<String?> = _shredMessage.asStateFlow()
+
+    private val _junkReport = MutableStateFlow<JunkScanReport?>(null)
+    val junkReport: StateFlow<JunkScanReport?> = _junkReport.asStateFlow()
+    private val _junkScanning = MutableStateFlow(false)
+    val junkScanning: StateFlow<Boolean> = _junkScanning.asStateFlow()
+
+    private val _adaptiveStats = MutableStateFlow(app.adaptiveEngine.getStats())
+    val adaptiveStats: StateFlow<AdaptiveModelStats> = _adaptiveStats.asStateFlow()
+    private val _adaptiveEval = MutableStateFlow<DomainRiskEvaluation?>(null)
+    val adaptiveEval: StateFlow<DomainRiskEvaluation?> = _adaptiveEval.asStateFlow()
+    private val _trainingRunning = MutableStateFlow(false)
+    val trainingRunning: StateFlow<Boolean> = _trainingRunning.asStateFlow()
+
     private var wifiCallback: ConnectivityManager.NetworkCallback? = null
 
     init {
@@ -302,6 +345,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             realtimeAppScanEnabled = prefs.realtimeAppScanEnabled,
             postureAlertsEnabled = prefs.postureAlertsEnabled,
             lastFullScanAtMs = prefs.lastFullScanAtMs,
+            shredMode = prefs.shredMode,
+            optimizerProfile = prefs.optimizerProfile,
+            adaptiveSensitivity = prefs.adaptiveSensitivity,
+            autoTrainEnabled = prefs.autoTrainEnabled,
             networkProfile = prefs.networkProfile,
             snoozeUntilMs = prefs.snoozeUntilMs,
             vpnMode = prefs.vpnMode,
@@ -322,6 +369,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshBatteryState() {
         _hasUsageAccess.value = dataUsageAuditor.hasUsageAccess()
+        _deviceTelemetry.value = DeviceOptimizer.readTelemetry(app)
         _config.value = readConfigState()
     }
 
@@ -337,8 +385,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setDualLinkDownload(v: Boolean) { prefs.dualLinkDownloadEnabled = v; _config.value = readConfigState() }
     fun setRealtimeAppScan(v: Boolean) { prefs.realtimeAppScanEnabled = v; _config.value = readConfigState() }
     fun setPostureAlerts(v: Boolean) { prefs.postureAlertsEnabled = v; _config.value = readConfigState() }
+    fun setShredMode(mode: ShredMode) { prefs.shredMode = mode; _config.value = readConfigState() }
+    fun setAdaptiveSensitivity(s: AdaptiveSensitivity) { prefs.adaptiveSensitivity = s; _config.value = readConfigState() }
+    fun setAutoTrainEnabled(v: Boolean) { prefs.autoTrainEnabled = v; _config.value = readConfigState() }
     fun setBiometricLock(v: Boolean) { prefs.biometricLockEnabled = v; _config.value = readConfigState() }
     fun setScreenshotShield(v: Boolean) { prefs.screenshotShieldEnabled = v; _config.value = readConfigState() }
+
+    fun applyOptimizerProfile(profile: OptimizerProfile) {
+        prefs.optimizerProfile = profile
+        prefs.hedgedDohEnabled = profile.hedgedDoh
+        prefs.aggressiveAdBlock = profile.aggressiveAdBlock
+        prefs.realtimeAppScanEnabled = profile.realtimeAppScan
+        prefs.postureAlertsEnabled = profile.postureAlerts
+        syncEngine()
+        _config.value = readConfigState()
+        GuardVpnService.reload(app)
+        _optimizeMessage.value = "Applied profile: ${profile.label}"
+    }
 
     fun setAggressiveAdBlock(enabled: Boolean) {
         prefs.aggressiveAdBlock = enabled
@@ -571,13 +634,143 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val lh = app.linkWatchdog.snapshot.value
         val st = vpnStatus.value
         return buildString {
-            appendLine("OneGuard v1.8.0 Diagnostics")
+            appendLine("OneGuard v1.9.0 Diagnostics")
             appendLine("Device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} (SDK ${android.os.Build.VERSION.SDK_INT})")
             appendLine("VPN: running=${st.running}, mode=${st.mode.name}, lastError=${st.lastError ?: "none"}")
             appendLine("Links: wifi=${lh.wifiAvailable}(${lh.wifiInterface} ${lh.wifiDownMbps}M) cell=${lh.cellularAvailable}(${lh.cellularInterface} ${lh.cellularDownMbps}M)")
             appendLine("--- Service Black-Box Log ---")
             appendLine(bb)
         }
+    }
+
+    // ---- v1.9.0 Secure File Shredder ----
+    fun queueShredUris(uris: List<android.net.Uri>) {
+        if (uris.isNotEmpty()) _pendingShredUris.value = uris.distinct()
+    }
+
+    fun cancelPendingShred() {
+        _pendingShredUris.value = emptyList()
+    }
+
+    fun confirmPendingShred() {
+        val uris = _pendingShredUris.value
+        _pendingShredUris.value = emptyList()
+        shredSelectedFiles(uris)
+    }
+
+    fun shredSelectedFiles(uris: List<android.net.Uri>) {
+        if (_shredding.value || uris.isEmpty()) return
+        viewModelScope.launch {
+            _shredding.value = true
+            _shredMessage.value = null
+            val results = SecureFileShredder.shredUris(app, uris, prefs.shredMode)
+            _shredResults.value = results
+            val ok = results.count { it.deleted }
+            val bytes = results.filter { it.deleted }.sumOf { it.bytesOverwritten }
+            _shredMessage.value = "Shredded $ok/${results.size} file(s) · ${SecureFileShredder.formatBytes(bytes)} overwritten (${prefs.shredMode.label})"
+            // Remove shredded URIs from junk list if present
+            val deletedSet = uris.map { it.toString() }.toSet()
+            _junkReport.value = _junkReport.value?.let { rep ->
+                val remaining = rep.candidates.filter { it.uriString !in deletedSet }
+                rep.copy(candidates = remaining, totalReclaimableBytes = remaining.sumOf { it.sizeBytes })
+            }
+            _deviceTelemetry.value = DeviceOptimizer.readTelemetry(app)
+            _shredding.value = false
+        }
+    }
+
+    fun shredOneGuardCacheAndLogs(clearLogs: Boolean) {
+        if (_shredding.value) return
+        viewModelScope.launch {
+            _shredding.value = true
+            val (count, bytes) = SecureFileShredder.shredAppCacheAndTemp(app, prefs.shredMode)
+            if (clearLogs) {
+                app.trafficLogStore.clear()
+                app.scanHistoryStore.clear()
+                CrashReporter.clear(app)
+                com.oneguard.netsec.util.ServiceBlackBox.clear(app)
+            }
+            _shredMessage.value = "Deep-cleaned $count cache/temp file(s) (${SecureFileShredder.formatBytes(bytes)})" +
+                if (clearLogs) " + logs wiped" else ""
+            _deviceTelemetry.value = DeviceOptimizer.readTelemetry(app)
+            _shredding.value = false
+        }
+    }
+
+    fun scanFolderForJunk(treeUri: android.net.Uri) {
+        if (_junkScanning.value) return
+        viewModelScope.launch {
+            _junkScanning.value = true
+            _junkReport.value = SecureFileShredder.scanFolderForJunk(app, treeUri)
+            _junkScanning.value = false
+        }
+    }
+
+    // ---- v1.9.0 Phone Usage Optimizer ----
+    fun refreshDeviceTelemetry() {
+        _deviceTelemetry.value = DeviceOptimizer.readTelemetry(app)
+    }
+
+    fun runDeepOptimize() {
+        if (_optimizing.value) return
+        viewModelScope.launch {
+            _optimizing.value = true
+            val (cleanedFiles, cleanedBytes) = SecureFileShredder.shredAppCacheAndTemp(app, ShredMode.QUICK_ZERO)
+            try { System.gc() } catch (_: Throwable) {}
+            if (prefs.autoTrainEnabled) {
+                val blocked = trafficLogs.value.filter { it.blocked }.map { it.target }
+                val allowed = trafficLogs.value.filter { !it.blocked }.map { it.target }
+                app.adaptiveEngine.batchTrain(blocked, allowed, trafficLogs.value.size)
+                prefs.adaptiveModelJson = app.adaptiveEngine.exportJson()
+                _adaptiveStats.value = app.adaptiveEngine.getStats()
+            }
+            val tel = DeviceOptimizer.readTelemetry(app)
+            _deviceTelemetry.value = tel
+            _optimizeMessage.value = "Cleaned $cleanedFiles temp file(s) (${SecureFileShredder.formatBytes(cleanedBytes)}) · Health ${tel.healthScore}/100" +
+                if (prefs.autoTrainEnabled) " · Model updated" else ""
+            _optimizing.value = false
+        }
+    }
+
+    // ---- v1.9.0 Adaptive On-Device Threat Trainer ----
+    fun trainAdaptiveModelNow() {
+        if (_trainingRunning.value) return
+        viewModelScope.launch {
+            _trainingRunning.value = true
+            val blocked = trafficLogs.value.filter { it.blocked }.map { it.target } + prefs.customBlockDomains
+            val allowed = trafficLogs.value.filter { !it.blocked }.map { it.target } + prefs.customAllowDomains
+            val stats = app.adaptiveEngine.batchTrain(blocked, allowed, trafficLogs.value.size)
+            prefs.adaptiveModelJson = app.adaptiveEngine.exportJson()
+            _adaptiveStats.value = stats
+            _trainingRunning.value = false
+        }
+    }
+
+    fun evaluateDomainAdaptive(domain: String) {
+        _adaptiveEval.value = app.adaptiveEngine.evaluateDomain(domain, prefs.adaptiveSensitivity)
+    }
+
+    fun trainDomainFeedback(domain: String, isThreat: Boolean, applyFirewallRule: Boolean = true) {
+        val clean = domain.trim()
+        if (clean.isBlank()) return
+        app.adaptiveEngine.trainSample(clean, isThreat = isThreat)
+        prefs.adaptiveModelJson = app.adaptiveEngine.exportJson()
+        if (applyFirewallRule) {
+            if (isThreat) prefs.addCustomBlock(clean) else prefs.addCustomAllow(clean)
+            syncEngine()
+            _config.value = readConfigState()
+        }
+        _adaptiveStats.value = app.adaptiveEngine.getStats()
+        _adaptiveEval.value = app.adaptiveEngine.evaluateDomain(clean, prefs.adaptiveSensitivity)
+    }
+
+    fun exportAdaptiveModelJson(): String = app.adaptiveEngine.exportJson()
+
+    fun resetAdaptiveModel() {
+        app.adaptiveEngine.reset()
+        prefs.adaptiveModelJson = ""
+        _adaptiveStats.value = app.adaptiveEngine.getStats()
+        _adaptiveEval.value = null
     }
 
     fun runDevicePostureAudit(notifyOnCritical: Boolean = false) {

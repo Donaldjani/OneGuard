@@ -95,6 +95,38 @@ class GuardPreferences(context: Context) {
         get() = prefs.getLong(KEY_LAST_FULL_SCAN, 0L)
         set(value) = prefs.edit().putLong(KEY_LAST_FULL_SCAN, value).apply()
 
+    var shredMode: ShredMode
+        get() = try {
+            ShredMode.valueOf(prefs.getString(KEY_SHRED_MODE, ShredMode.DOD_3PASS.name)!!)
+        } catch (_: Exception) {
+            ShredMode.DOD_3PASS
+        }
+        set(value) = prefs.edit().putString(KEY_SHRED_MODE, value.name).apply()
+
+    var optimizerProfile: OptimizerProfile
+        get() = try {
+            OptimizerProfile.valueOf(prefs.getString(KEY_OPTIMIZER_PROFILE, OptimizerProfile.BALANCED.name)!!)
+        } catch (_: Exception) {
+            OptimizerProfile.BALANCED
+        }
+        set(value) = prefs.edit().putString(KEY_OPTIMIZER_PROFILE, value.name).apply()
+
+    var adaptiveSensitivity: AdaptiveSensitivity
+        get() = try {
+            AdaptiveSensitivity.valueOf(prefs.getString(KEY_ADAPTIVE_SENSITIVITY, AdaptiveSensitivity.BALANCED.name)!!)
+        } catch (_: Exception) {
+            AdaptiveSensitivity.BALANCED
+        }
+        set(value) = prefs.edit().putString(KEY_ADAPTIVE_SENSITIVITY, value.name).apply()
+
+    var autoTrainEnabled: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_TRAIN, true)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_TRAIN, value).apply()
+
+    var adaptiveModelJson: String
+        get() = prefs.getString(KEY_ADAPTIVE_MODEL_JSON, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_ADAPTIVE_MODEL_JSON, value).apply()
+
     var vpnMode: VpnMode
         get() = try {
             VpnMode.valueOf(prefs.getString(KEY_VPN_MODE, VpnMode.DNS_SHIELD.name)!!)
@@ -470,5 +502,10 @@ class GuardPreferences(context: Context) {
         private const val KEY_REALTIME_APP_SCAN = "realtime_app_scan"
         private const val KEY_POSTURE_ALERTS = "posture_alerts"
         private const val KEY_LAST_FULL_SCAN = "last_full_scan_ms"
+        private const val KEY_SHRED_MODE = "shred_mode"
+        private const val KEY_OPTIMIZER_PROFILE = "optimizer_profile"
+        private const val KEY_ADAPTIVE_SENSITIVITY = "adaptive_sensitivity"
+        private const val KEY_AUTO_TRAIN = "auto_train_enabled"
+        private const val KEY_ADAPTIVE_MODEL_JSON = "adaptive_model_json"
     }
 }

@@ -166,3 +166,92 @@ data class FullSuiteScanSummary(
     val postureIssues: Int = 0,
     val detectedSuitesCount: Int = 0
 )
+
+enum class ShredMode(val label: String, val passes: Int, val description: String) {
+    QUICK_ZERO("1-Pass Zero", 1, "Fast zero-fill overwrite + unlink"),
+    DOD_3PASS("3-Pass DoD", 3, "0x00 → 0xFF → SecureRandom + sync"),
+    DEEP_7PASS("7-Pass Deep", 7, "Multi-pattern + SecureRandom + sync")
+}
+
+data class ShredFileResult(
+    val name: String,
+    val bytesOverwritten: Long,
+    val passesCompleted: Int,
+    val deleted: Boolean,
+    val error: String? = null
+)
+
+data class JunkCandidate(
+    val uriString: String,
+    val name: String,
+    val sizeBytes: Long,
+    val category: String,
+    val reason: String,
+    val lastModifiedMs: Long,
+    val sha256Short: String = ""
+)
+
+data class JunkScanReport(
+    val folderLabel: String,
+    val filesScanned: Int,
+    val totalReclaimableBytes: Long,
+    val candidates: List<JunkCandidate>,
+    val error: String? = null
+)
+
+enum class OptimizerProfile(
+    val label: String,
+    val shortDesc: String,
+    val dnsCacheEntries: Int,
+    val hedgedDoh: Boolean,
+    val aggressiveAdBlock: Boolean,
+    val realtimeAppScan: Boolean,
+    val postureAlerts: Boolean
+) {
+    MAX_PROTECTION("Max Security", "All shields, racing & live scans ON", 384, true, true, true, true),
+    BALANCED("Balanced", "Strong defense + efficient battery", 300, true, false, true, true),
+    ULTRA_BATTERY("Battery Saver", "Minimal wakeups & lean DNS cache", 128, false, false, false, true),
+    GAMING_LOW_LATENCY("Gaming / Low Ping", "Large DNS cache + DoH race, no popups", 512, true, false, false, false)
+}
+
+data class DeviceTelemetry(
+    val ramTotalBytes: Long = 0L,
+    val ramAvailableBytes: Long = 0L,
+    val lowMemory: Boolean = false,
+    val storageTotalBytes: Long = 0L,
+    val storageFreeBytes: Long = 0L,
+    val batteryLevelPct: Int = -1,
+    val batteryTempC: Float = 0f,
+    val isCharging: Boolean = false,
+    val powerSaveMode: Boolean = false,
+    val thermalStatusLabel: String = "Normal",
+    val oneGuardCacheBytes: Long = 0L,
+    val healthScore: Int = 100
+)
+
+enum class AdaptiveSensitivity(val label: String, val multiplier: Double) {
+    CONSERVATIVE("Conservative", 0.78),
+    BALANCED("Balanced", 1.0),
+    STRICT("Strict", 1.25),
+    PARANOID("Paranoid", 1.50)
+}
+
+data class DomainRiskEvaluation(
+    val domain: String,
+    val score: Int,
+    val level: RiskLevel,
+    val entropy: Double,
+    val matchedTokens: List<String>,
+    val breakdown: List<String>
+)
+
+data class AdaptiveModelStats(
+    val safeSamples: Int = 0,
+    val threatSamples: Int = 0,
+    val learnedTokensCount: Int = 0,
+    val baselineHoursObserved: Int = 0,
+    val lastTrainedAtMs: Long = 0L,
+    val avgHourlyQueries: Double = 0.0,
+    val topThreatTokens: List<Pair<String, Double>> = emptyList(),
+    val topSafeTokens: List<Pair<String, Double>> = emptyList()
+)
