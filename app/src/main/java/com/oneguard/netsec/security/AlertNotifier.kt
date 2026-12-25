@@ -71,6 +71,28 @@ class AlertNotifier(
         )
     }
 
+    fun notifySuspiciousApp(appName: String, packageName: String, score: Int, topReason: String) {
+        if (!prefs.alertsEnabled || !prefs.realtimeAppScanEnabled) return
+        sendAlert(
+            key = "app_risk:$packageName:$score",
+            id = 2006 + (packageName.hashCode() and 0x3F),
+            title = "App Security Warning: $appName",
+            body = "Risk $score/100 ($topReason). Open OneGuard Pro Suite to inspect or uninstall.",
+            cooldownMs = 15 * 60_000L
+        )
+    }
+
+    fun notifyPostureWarning(title: String, detail: String) {
+        if (!prefs.alertsEnabled || !prefs.postureAlertsEnabled) return
+        sendAlert(
+            key = "posture:$title",
+            id = 2080,
+            title = title,
+            body = detail,
+            cooldownMs = 60 * 60_000L
+        )
+    }
+
     private fun sendAlert(
         key: String,
         id: Int,

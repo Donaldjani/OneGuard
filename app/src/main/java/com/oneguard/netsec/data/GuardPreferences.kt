@@ -83,6 +83,18 @@ class GuardPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_EXTRA_PRO_FEEDS, true)
         set(value) = prefs.edit().putBoolean(KEY_EXTRA_PRO_FEEDS, value).apply()
 
+    var realtimeAppScanEnabled: Boolean
+        get() = prefs.getBoolean(KEY_REALTIME_APP_SCAN, true)
+        set(value) = prefs.edit().putBoolean(KEY_REALTIME_APP_SCAN, value).apply()
+
+    var postureAlertsEnabled: Boolean
+        get() = prefs.getBoolean(KEY_POSTURE_ALERTS, true)
+        set(value) = prefs.edit().putBoolean(KEY_POSTURE_ALERTS, value).apply()
+
+    var lastFullScanAtMs: Long
+        get() = prefs.getLong(KEY_LAST_FULL_SCAN, 0L)
+        set(value) = prefs.edit().putLong(KEY_LAST_FULL_SCAN, value).apply()
+
     var vpnMode: VpnMode
         get() = try {
             VpnMode.valueOf(prefs.getString(KEY_VPN_MODE, VpnMode.DNS_SHIELD.name)!!)
@@ -455,5 +467,8 @@ class GuardPreferences(context: Context) {
         private const val KEY_SNOOZE_UNTIL = "snooze_until_ms"
         private const val KEY_DUAL_LINK_DL = "dual_link_download"
         private const val KEY_EXTRA_PRO_FEEDS = "extra_pro_feeds"
+        private const val KEY_REALTIME_APP_SCAN = "realtime_app_scan"
+        private const val KEY_POSTURE_ALERTS = "posture_alerts"
+        private const val KEY_LAST_FULL_SCAN = "last_full_scan_ms"
     }
 }

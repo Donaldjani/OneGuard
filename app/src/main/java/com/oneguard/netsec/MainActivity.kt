@@ -95,6 +95,8 @@ class MainActivity : FragmentActivity() {
                     "VPN permission cancelled or blocked (code $resultCode). Check Settings → VPN for another active/Always-on VPN or screen overlay."
                 )
             }
+        } else if (requestCode == REQ_PICK_APK && resultCode == RESULT_OK) {
+            data?.data?.let { uri -> viewModel.scanApkFile(uri) }
         }
     }
 
@@ -166,6 +168,7 @@ class MainActivity : FragmentActivity() {
         const val REQ_POST_NOTIF = 1002
         const val REQ_LOCATION = 1003
         const val REQ_BLE = 1004
+        const val REQ_PICK_APK = 1005
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -288,6 +291,14 @@ class MainActivity : FragmentActivity() {
                 val phishingReport by viewModel.phishingReport.collectAsStateWithLifecycle()
                 val routerReport by viewModel.routerReport.collectAsStateWithLifecycle()
                 val wolMessage by viewModel.wolMessage.collectAsStateWithLifecycle()
+                val fullScanSummary by viewModel.fullScanSummary.collectAsStateWithLifecycle()
+                val fullScanning by viewModel.fullScanning.collectAsStateWithLifecycle()
+                val postureReport by viewModel.postureReport.collectAsStateWithLifecycle()
+                val postureScanning by viewModel.postureScanning.collectAsStateWithLifecycle()
+                val appThreats by viewModel.appThreats.collectAsStateWithLifecycle()
+                val appThreatScanning by viewModel.appThreatScanning.collectAsStateWithLifecycle()
+                val apkScanReport by viewModel.apkScanReport.collectAsStateWithLifecycle()
+                val apkScanning by viewModel.apkScanning.collectAsStateWithLifecycle()
 
                 fun switchModeAndStart(mode: VpnMode) {
                     viewModel.setVpnMode(mode)
@@ -320,6 +331,14 @@ class MainActivity : FragmentActivity() {
                         idsAnomalies = idsAnomalies,
                         selfTestReport = selfTestReport,
                         selfTestLoading = selfTestLoading,
+                        fullScanSummary = fullScanSummary,
+                        fullScanning = fullScanning,
+                        postureReport = postureReport,
+                        postureScanning = postureScanning,
+                        appThreats = appThreats,
+                        appThreatScanning = appThreatScanning,
+                        apkScanReport = apkScanReport,
+                        apkScanning = apkScanning,
                         appUsage = appUsage,
                         hasUsageAccess = hasUsageAccess,
                         bleTrackers = bleTrackers,
@@ -331,6 +350,14 @@ class MainActivity : FragmentActivity() {
                         speedMeterRunning = speedMeterRunning,
                         onBack = { showSuite = false },
                         onRunSelfTest = { viewModel.runSelfTest() },
+                        onRunFullSecurityScan = { viewModel.runFullSecurityScan() },
+                        onRunPostureAudit = { viewModel.runDevicePostureAudit(notifyOnCritical = true) },
+                        onScanAppThreats = { includeSys -> viewModel.scanInstalledAppThreats(includeSys) },
+                        onPickApkToScan = { launchApkPicker() },
+                        onOpenSettingsAction = { action -> openSettingsSafe(action) },
+                        onOpenAppInfo = { pkg -> openAppDetailsFor(pkg) },
+                        onToggleRealtimeAppScan = { viewModel.setRealtimeAppScan(it) },
+                        onTogglePostureAlerts = { viewModel.setPostureAlerts(it) },
                         onSelectProfile = { viewModel.selectNetworkProfile(it) },
                         onActivateLockdown = {
                             viewModel.activateLockdownPreset()
@@ -539,9 +566,25 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun openAppDetails() {
+        openAppDetailsFor(packageName)
+    }
+
+    private fun openAppDetailsFor(pkg: String) {
         try {
-            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply { data = Uri.parse("package:$packageName") })
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply { data = Uri.parse("package:$pkg") })
         } catch (_: Exception) {}
+    }
+
+    @Suppress("DEPRECATION")
+    private fun launchApkPicker() {
+        try {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "application/vnd.android.package-archive"
+                putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/vnd.android.package-archive", "application/octet-stream"))
+            }
+            startActivityForResult(intent, REQ_PICK_APK)
+        } catch (_: Throwable) {}
     }
 
     private fun shareText(content: String, mimeType: String, title: String) {

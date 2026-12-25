@@ -54,8 +54,12 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.oneguard.netsec.data.ApkScanReport
 import com.oneguard.netsec.data.AppDataUsageItem
+import com.oneguard.netsec.data.AppThreatItem
 import com.oneguard.netsec.data.BleTrackerItem
+import com.oneguard.netsec.data.DevicePostureReport
+import com.oneguard.netsec.data.FullSuiteScanSummary
 import com.oneguard.netsec.data.IdsAnomaly
 import com.oneguard.netsec.data.LinkHealthSnapshot
 import com.oneguard.netsec.data.NetworkProfile
@@ -83,6 +87,14 @@ fun SuiteScreen(
     idsAnomalies: List<IdsAnomaly>,
     selfTestReport: ShieldSelfTestReport?,
     selfTestLoading: Boolean,
+    fullScanSummary: FullSuiteScanSummary? = null,
+    fullScanning: Boolean = false,
+    postureReport: DevicePostureReport? = null,
+    postureScanning: Boolean = false,
+    appThreats: List<AppThreatItem> = emptyList(),
+    appThreatScanning: Boolean = false,
+    apkScanReport: ApkScanReport? = null,
+    apkScanning: Boolean = false,
     appUsage: List<AppDataUsageItem>,
     hasUsageAccess: Boolean,
     bleTrackers: List<BleTrackerItem>,
@@ -94,6 +106,14 @@ fun SuiteScreen(
     speedMeterRunning: Boolean,
     onBack: () -> Unit,
     onRunSelfTest: () -> Unit,
+    onRunFullSecurityScan: () -> Unit = {},
+    onRunPostureAudit: () -> Unit = {},
+    onScanAppThreats: (Boolean) -> Unit = {},
+    onPickApkToScan: () -> Unit = {},
+    onOpenSettingsAction: (String) -> Unit = {},
+    onOpenAppInfo: (String) -> Unit = {},
+    onToggleRealtimeAppScan: (Boolean) -> Unit = {},
+    onTogglePostureAlerts: (Boolean) -> Unit = {},
     onSelectProfile: (NetworkProfile) -> Unit,
     onActivateLockdown: () -> Unit,
     onSnoozeMinutes: (Int) -> Unit,
@@ -142,10 +162,227 @@ fun SuiteScreen(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text("OneGuard Pro Suite", color = GuardColors.TextPrimary, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
-                    Text("All 20 security, bonding, privacy & automation tools", color = GuardColors.TextSecondary, fontSize = 11.sp)
+                    Text("Autonomous posture, app threat, APK, bonding & privacy suite", color = GuardColors.TextSecondary, fontSize = 11.sp)
                 }
                 IconButton(onClick = onExportHtmlReport) {
                     Icon(Icons.Rounded.Share, contentDescription = "Export HTML audit report", tint = GuardColors.Info)
+                }
+            }
+        }
+
+        // 0. Unified Autonomous Security Suite Scan (v1.8.0)
+        item {
+            GlassCard(borderColor = GuardColors.Info.copy(alpha = 0.55f)) {
+                Text("Autonomous Security Suite", color = GuardColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    "Local zero-telemetry checks covering OS hardening, app permissions, sideloaded APKs, and coexisting suites (AVG, Bitdefender, Kaspersky, McAfee, Norton). Complements Google Play Protect.",
+                    color = GuardColors.TextMuted,
+                    fontSize = 10.sp
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = onRunFullSecurityScan,
+                        enabled = !fullScanning,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = GuardColors.Info, contentColor = GuardColors.Background)
+                    ) {
+                        if (fullScanning) CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp, color = GuardColors.Background)
+                        else Text("Run Full Security Scan", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                    OutlinedButton(
+                        onClick = onPickApkToScan,
+                        enabled = !apkScanning,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, GuardColors.Safe)
+                    ) {
+                        if (apkScanning) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = GuardColors.Safe)
+                        else Text("Scan APK", color = GuardColors.Safe, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                SuiteToggle(
+                    "Real-Time App Install Scanner",
+                    "Auto-inspects newly installed/updated apps and alerts on risky combos",
+                    config.realtimeAppScanEnabled,
+                    onToggleRealtimeAppScan
+                )
+                SuiteToggle(
+                    "Posture Regression Alerts",
+                    "Warns when critical OS settings (lock screen, root, patch) need attention",
+                    config.postureAlertsEnabled,
+                    onTogglePostureAlerts
+                )
+                if (fullScanSummary != null) {
+                    Spacer(Modifier.height(6.dp))
+                    HorizontalDivider(color = GuardColors.Border)
+                    Spacer(Modifier.height(6.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Unified Security Score", color = GuardColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        RiskBadge(
+                            "${fullScanSummary.grade} (${fullScanSummary.overallScore}/100)",
+                            when {
+                                fullScanSummary.overallScore >= 80 -> RiskLevel.SAFE
+                                fullScanSummary.overallScore >= 55 -> RiskLevel.WARNING
+                                else -> RiskLevel.CRITICAL
+                            }
+                        )
+                    }
+                    Text(
+                        "${fullScanSummary.totalAppsScanned} apps scanned · ${fullScanSummary.highRiskApps} critical · ${fullScanSummary.warningApps} warnings · ${fullScanSummary.postureIssues} OS checks · ${fullScanSummary.detectedSuitesCount} coexisting suite(s)",
+                        color = GuardColors.TextSecondary,
+                        fontSize = 10.sp
+                    )
+                } else if (config.lastFullScanAtMs > 0L) {
+                    Text("Last full scan: ${NetUtils.formatDateTime(config.lastFullScanAtMs)}", color = GuardColors.TextMuted, fontSize = 10.sp)
+                }
+            }
+        }
+
+        // 0b. APK Pre-Install Scan Result (if run)
+        if (apkScanReport != null) {
+            item {
+                GlassCard(borderColor = riskColor(apkScanReport.level).copy(alpha = 0.6f)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("APK Scan: ${apkScanReport.fileName}", color = GuardColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        Spacer(Modifier.width(6.dp))
+                        RiskBadge("${apkScanReport.level.name} ${apkScanReport.riskScore}", apkScanReport.level)
+                    }
+                    if (!apkScanReport.error.isNullOrBlank()) {
+                        Text(apkScanReport.error, color = GuardColors.Warning, fontSize = 11.sp)
+                    } else {
+                        KeyValueRow("Package", "${apkScanReport.packageName} (${apkScanReport.versionName.ifBlank { "—" }})")
+                        KeyValueRow("SHA-256", apkScanReport.sha256.take(24) + "…")
+                        KeyValueRow("Certificate", if (apkScanReport.isDebugSigned) "Debug Signed (Caution)" else "Release Signed")
+                        if (apkScanReport.reasons.isEmpty()) {
+                            Text("No high-risk heuristic permission combos found.", color = GuardColors.Safe, fontSize = 11.sp)
+                        } else {
+                            apkScanReport.reasons.forEach { r ->
+                                Text("• $r", color = GuardColors.TextSecondary, fontSize = 11.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 0c. Device Security Posture & Coexisting Suites
+        item {
+            GlassCard {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Device Security Posture", color = GuardColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text("Lock screen, patch age, ADB, root check, VPN slot & AV suites", color = GuardColors.TextMuted, fontSize = 10.sp)
+                    }
+                    OutlinedButton(
+                        onClick = onRunPostureAudit,
+                        enabled = !postureScanning,
+                        shape = RoundedCornerShape(9.dp),
+                        border = BorderStroke(1.dp, GuardColors.Info),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        if (postureScanning) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = GuardColors.Info)
+                        else Text("Audit", color = GuardColors.Info, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                if (postureReport != null) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("OS Hardening Grade", color = GuardColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        RiskBadge("${postureReport.grade} (${postureReport.score}/100)", if (postureReport.score >= 80) RiskLevel.SAFE else if (postureReport.score >= 55) RiskLevel.WARNING else RiskLevel.CRITICAL)
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    postureReport.checks.forEach { chk ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(chk.title, color = GuardColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    RiskBadge(chk.statusText, chk.level)
+                                }
+                                Text(chk.detail, color = GuardColors.TextMuted, fontSize = 10.sp)
+                            }
+                            if (chk.settingsAction != null && chk.level != RiskLevel.SAFE) {
+                                TextButton(onClick = { onOpenSettingsAction(chk.settingsAction) }) {
+                                    Text("Fix", color = GuardColors.Info, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 0d. Installed App Heuristic Threat Scanner
+        item {
+            GlassCard {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("App Threat & Permission Scanner", color = GuardColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text("Checks sideload source, debug certs & risky permission combos", color = GuardColors.TextMuted, fontSize = 10.sp)
+                    }
+                    OutlinedButton(
+                        onClick = { onScanAppThreats(false) },
+                        enabled = !appThreatScanning,
+                        shape = RoundedCornerShape(9.dp),
+                        border = BorderStroke(1.dp, GuardColors.Warning),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        if (appThreatScanning) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = GuardColors.Warning)
+                        else Text("Scan Apps", color = GuardColors.Warning, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                if (appThreats.isNotEmpty()) {
+                    val flagged = appThreats.filter { it.level == RiskLevel.CRITICAL || it.level == RiskLevel.WARNING }
+                    val suites = appThreats.filter { it.securitySuiteBrand != null }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "${appThreats.size} user apps checked · ${flagged.size} flagged · ${suites.size} security suite(s)",
+                        color = if (flagged.isEmpty()) GuardColors.Safe else GuardColors.Warning,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (flagged.isEmpty()) {
+                        Text("No warning or critical heuristic combinations detected among user apps.", color = GuardColors.TextSecondary, fontSize = 10.sp)
+                    } else {
+                        flagged.take(10).forEach { item ->
+                            Spacer(Modifier.height(4.dp))
+                            HorizontalDivider(color = GuardColors.Border)
+                            Spacer(Modifier.height(4.dp))
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(item.appName, color = GuardColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                        RiskBadge("${item.level.name} ${item.riskScore}", item.level)
+                                    }
+                                    Text("${item.installerLabel} · cert ${item.certSha256Short}", color = GuardColors.TextMuted, fontSize = 9.sp)
+                                    item.reasons.take(2).forEach { r ->
+                                        Text("• $r", color = GuardColors.TextSecondary, fontSize = 10.sp)
+                                    }
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    TextButton(onClick = { onOpenAppInfo(item.packageName) }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)) {
+                                        Text("Inspect", color = GuardColors.Info, fontSize = 10.sp)
+                                    }
+                                    TextButton(onClick = { onBlockApp(item.packageName) }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)) {
+                                        Text("Block", color = GuardColors.Critical, fontSize = 10.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (suites.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "Coexisting suites: ${suites.map { it.securitySuiteBrand }.distinct().joinToString(", ")} (kept untouched)",
+                            color = GuardColors.Info,
+                            fontSize = 10.sp
+                        )
+                    }
                 }
             }
         }

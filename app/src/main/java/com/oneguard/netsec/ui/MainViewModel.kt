@@ -9,12 +9,16 @@ import android.os.PowerManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.oneguard.netsec.OneGuardApp
+import com.oneguard.netsec.data.ApkScanReport
 import com.oneguard.netsec.data.AppDataUsageItem
+import com.oneguard.netsec.data.AppThreatItem
 import com.oneguard.netsec.data.BleTrackerItem
 import com.oneguard.netsec.data.BlockCategory
 import com.oneguard.netsec.data.BlockDecision
+import com.oneguard.netsec.data.DevicePostureReport
 import com.oneguard.netsec.data.DnsCompareReport
 import com.oneguard.netsec.data.DnsResolver
+import com.oneguard.netsec.data.FullSuiteScanSummary
 import com.oneguard.netsec.data.HeaderAuditReport
 import com.oneguard.netsec.data.IdsAnomaly
 import com.oneguard.netsec.data.InstalledAppInfo
@@ -25,6 +29,7 @@ import com.oneguard.netsec.data.PhishingScanReport
 import com.oneguard.netsec.data.PingReport
 import com.oneguard.netsec.data.PrivacyScorecard
 import com.oneguard.netsec.data.PublicIpReport
+import com.oneguard.netsec.data.RiskLevel
 import com.oneguard.netsec.data.RouterCheckReport
 import com.oneguard.netsec.data.RuleSource
 import com.oneguard.netsec.data.ScanHistoryEntry
@@ -39,11 +44,13 @@ import com.oneguard.netsec.data.VpnRuntimeStatus
 import com.oneguard.netsec.data.WhoisReport
 import com.oneguard.netsec.data.WifiAuditReport
 import com.oneguard.netsec.security.AppInventory
+import com.oneguard.netsec.security.AppThreatScanner
 import com.oneguard.netsec.security.AuditReportExporter
 import com.oneguard.netsec.security.BleTrackerScanner
 import com.oneguard.netsec.security.CellularMonitor
 import com.oneguard.netsec.security.CellularSignalSnapshot
 import com.oneguard.netsec.security.DataUsageAuditor
+import com.oneguard.netsec.security.DevicePostureAuditor
 import com.oneguard.netsec.security.DiagnosticsEngine
 import com.oneguard.netsec.security.EncryptedBackup
 import com.oneguard.netsec.security.LanScanner
@@ -79,6 +86,9 @@ data class GuardConfigUiState(
     val screenshotShieldEnabled: Boolean = false,
     val captiveAutoPauseEnabled: Boolean = true,
     val dualLinkDownloadEnabled: Boolean = true,
+    val realtimeAppScanEnabled: Boolean = true,
+    val postureAlertsEnabled: Boolean = true,
+    val lastFullScanAtMs: Long = 0L,
     val networkProfile: NetworkProfile = NetworkProfile.AUTO,
     val snoozeUntilMs: Long = 0L,
     val vpnMode: VpnMode = VpnMode.DNS_SHIELD,
@@ -221,6 +231,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _wolMessage = MutableStateFlow<String?>(null)
     val wolMessage: StateFlow<String?> = _wolMessage.asStateFlow()
 
+    // v1.8.0 Autonomous Security Suite states
+    private val _postureReport = MutableStateFlow<DevicePostureReport?>(null)
+    val postureReport: StateFlow<DevicePostureReport?> = _postureReport.asStateFlow()
+    private val _postureScanning = MutableStateFlow(false)
+    val postureScanning: StateFlow<Boolean> = _postureScanning.asStateFlow()
+
+    private val _appThreats = MutableStateFlow<List<AppThreatItem>>(emptyList())
+    val appThreats: StateFlow<List<AppThreatItem>> = _appThreats.asStateFlow()
+    private val _appThreatScanning = MutableStateFlow(false)
+    val appThreatScanning: StateFlow<Boolean> = _appThreatScanning.asStateFlow()
+
+    private val _apkScanReport = MutableStateFlow<ApkScanReport?>(null)
+    val apkScanReport: StateFlow<ApkScanReport?> = _apkScanReport.asStateFlow()
+    private val _apkScanning = MutableStateFlow(false)
+    val apkScanning: StateFlow<Boolean> = _apkScanning.asStateFlow()
+
+    private val _fullScanSummary = MutableStateFlow<FullSuiteScanSummary?>(null)
+    val fullScanSummary: StateFlow<FullSuiteScanSummary?> = _fullScanSummary.asStateFlow()
+    private val _fullScanning = MutableStateFlow(false)
+    val fullScanning: StateFlow<Boolean> = _fullScanning.asStateFlow()
+
     private var wifiCallback: ConnectivityManager.NetworkCallback? = null
 
     init {
@@ -268,6 +299,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             screenshotShieldEnabled = prefs.screenshotShieldEnabled,
             captiveAutoPauseEnabled = prefs.captiveAutoPauseEnabled,
             dualLinkDownloadEnabled = prefs.dualLinkDownloadEnabled,
+            realtimeAppScanEnabled = prefs.realtimeAppScanEnabled,
+            postureAlertsEnabled = prefs.postureAlertsEnabled,
+            lastFullScanAtMs = prefs.lastFullScanAtMs,
             networkProfile = prefs.networkProfile,
             snoozeUntilMs = prefs.snoozeUntilMs,
             vpnMode = prefs.vpnMode,
@@ -301,6 +335,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setAutoStartOnAppOpen(v: Boolean) { prefs.autoStartOnAppOpen = v; _config.value = readConfigState() }
     fun setAutoStartOnBoot(v: Boolean) { prefs.autoStartOnBoot = v; _config.value = readConfigState() }
     fun setDualLinkDownload(v: Boolean) { prefs.dualLinkDownloadEnabled = v; _config.value = readConfigState() }
+    fun setRealtimeAppScan(v: Boolean) { prefs.realtimeAppScanEnabled = v; _config.value = readConfigState() }
+    fun setPostureAlerts(v: Boolean) { prefs.postureAlertsEnabled = v; _config.value = readConfigState() }
     fun setBiometricLock(v: Boolean) { prefs.biometricLockEnabled = v; _config.value = readConfigState() }
     fun setScreenshotShield(v: Boolean) { prefs.screenshotShieldEnabled = v; _config.value = readConfigState() }
 
@@ -535,12 +571,103 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val lh = app.linkWatchdog.snapshot.value
         val st = vpnStatus.value
         return buildString {
-            appendLine("OneGuard v1.7.0 Diagnostics")
+            appendLine("OneGuard v1.8.0 Diagnostics")
             appendLine("Device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} (SDK ${android.os.Build.VERSION.SDK_INT})")
             appendLine("VPN: running=${st.running}, mode=${st.mode.name}, lastError=${st.lastError ?: "none"}")
             appendLine("Links: wifi=${lh.wifiAvailable}(${lh.wifiInterface} ${lh.wifiDownMbps}M) cell=${lh.cellularAvailable}(${lh.cellularInterface} ${lh.cellularDownMbps}M)")
             appendLine("--- Service Black-Box Log ---")
             appendLine(bb)
+        }
+    }
+
+    fun runDevicePostureAudit(notifyOnCritical: Boolean = false) {
+        if (_postureScanning.value) return
+        viewModelScope.launch {
+            _postureScanning.value = true
+            val report = DevicePostureAuditor.audit(
+                context = app,
+                shieldRunning = vpnStatus.value.running,
+                dohEnabled = prefs.dohEnabled
+            )
+            _postureReport.value = report
+            if (notifyOnCritical) {
+                val crit = report.checks.firstOrNull { it.level == RiskLevel.CRITICAL }
+                if (crit != null) {
+                    app.alertNotifier.notifyPostureWarning(crit.title, crit.detail)
+                }
+            }
+            _postureScanning.value = false
+        }
+    }
+
+    fun scanInstalledAppThreats(includeSystem: Boolean = false) {
+        if (_appThreatScanning.value) return
+        viewModelScope.launch {
+            _appThreatScanning.value = true
+            _appThreats.value = AppThreatScanner.scanInstalledApps(app, includeSystem = includeSystem)
+            _appThreatScanning.value = false
+        }
+    }
+
+    fun scanApkFile(uri: android.net.Uri) {
+        if (_apkScanning.value) return
+        viewModelScope.launch {
+            _apkScanning.value = true
+            _apkScanReport.value = AppThreatScanner.scanApkUri(app, uri)
+            _apkScanning.value = false
+        }
+    }
+
+    fun runFullSecurityScan() {
+        if (_fullScanning.value) return
+        viewModelScope.launch {
+            _fullScanning.value = true
+            _postureScanning.value = true
+            _appThreatScanning.value = true
+            _selfTestLoading.value = true
+
+            val posture = DevicePostureAuditor.audit(
+                context = app,
+                shieldRunning = vpnStatus.value.running,
+                dohEnabled = prefs.dohEnabled
+            )
+            val threats = AppThreatScanner.scanInstalledApps(app, includeSystem = false)
+            val selfTest = selfTester.run()
+
+            _postureReport.value = posture
+            _appThreats.value = threats
+            _selfTestReport.value = selfTest
+
+            val highRisk = threats.count { it.level == RiskLevel.CRITICAL }
+            val warnApps = threats.count { it.level == RiskLevel.WARNING }
+            val postureIssues = posture.checks.count { it.level == RiskLevel.CRITICAL || it.level == RiskLevel.WARNING }
+            val appPenalty = (highRisk * 18 + warnApps * 5).coerceAtMost(45)
+            val combinedScore = ((posture.score * 0.45 + selfTest.score * 0.35 + (100 - appPenalty) * 0.20)).toInt().coerceIn(0, 100)
+            val grade = when {
+                combinedScore >= 90 -> "A"
+                combinedScore >= 78 -> "B"
+                combinedScore >= 62 -> "C"
+                combinedScore >= 45 -> "D"
+                else -> "F"
+            }
+            val now = System.currentTimeMillis()
+            prefs.lastFullScanAtMs = now
+            _config.value = readConfigState()
+            _fullScanSummary.value = FullSuiteScanSummary(
+                timestampMs = now,
+                overallScore = combinedScore,
+                grade = grade,
+                highRiskApps = highRisk,
+                warningApps = warnApps,
+                totalAppsScanned = threats.size,
+                postureIssues = postureIssues,
+                detectedSuitesCount = posture.installedSuites.size
+            )
+
+            _postureScanning.value = false
+            _appThreatScanning.value = false
+            _selfTestLoading.value = false
+            _fullScanning.value = false
         }
     }
 

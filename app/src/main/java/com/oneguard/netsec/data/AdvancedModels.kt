@@ -102,3 +102,67 @@ data class RouterCheckReport(
     val summary: String,
     val level: RiskLevel
 )
+
+data class InstalledSecuritySuite(
+    val packageName: String,
+    val brandName: String,
+    val appName: String
+)
+
+data class PostureCheckItem(
+    val id: String,
+    val title: String,
+    val statusText: String,
+    val detail: String,
+    val level: RiskLevel,
+    val settingsAction: String? = null
+)
+
+data class DevicePostureReport(
+    val timestampMs: Long = 0L,
+    val score: Int = 0,
+    val grade: String = "?",
+    val patchLevel: String = "Unknown",
+    val patchAgeDays: Int? = null,
+    val installedSuites: List<InstalledSecuritySuite> = emptyList(),
+    val checks: List<PostureCheckItem> = emptyList()
+)
+
+data class AppThreatItem(
+    val packageName: String,
+    val appName: String,
+    val versionName: String,
+    val isSystem: Boolean,
+    val isSideloaded: Boolean,
+    val installerLabel: String,
+    val isDebugSigned: Boolean,
+    val certSha256Short: String,
+    val riskScore: Int,
+    val level: RiskLevel,
+    val reasons: List<String>,
+    val securitySuiteBrand: String? = null
+)
+
+data class ApkScanReport(
+    val fileName: String,
+    val packageName: String,
+    val appName: String,
+    val versionName: String,
+    val sha256: String,
+    val isDebugSigned: Boolean,
+    val riskScore: Int,
+    val level: RiskLevel,
+    val reasons: List<String>,
+    val error: String? = null
+)
+
+data class FullSuiteScanSummary(
+    val timestampMs: Long = 0L,
+    val overallScore: Int = 0,
+    val grade: String = "?",
+    val highRiskApps: Int = 0,
+    val warningApps: Int = 0,
+    val totalAppsScanned: Int = 0,
+    val postureIssues: Int = 0,
+    val detectedSuitesCount: Int = 0
+)
