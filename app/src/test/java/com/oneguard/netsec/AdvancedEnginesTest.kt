@@ -80,4 +80,55 @@ class AdvancedEnginesTest {
         assertNull(com.oneguard.netsec.vpn.PacketParser.parseTcp(ByteArray(10), 0, 10))
         assertNull(com.oneguard.netsec.vpn.PacketParser.parseDnsQuery(ByteArray(8), 0, 8))
     }
+
+    @Test
+    fun selectRaceCandidatesRespectsSingleAndMultiSelection() {
+        val singleCf = com.oneguard.netsec.vpn.DoHClient.selectRaceCandidates(
+            listOf(com.oneguard.netsec.data.DnsResolver.CLOUDFLARE_SEC)
+        )
+        assertEquals(
+            listOf(
+                com.oneguard.netsec.data.DnsResolver.CLOUDFLARE_SEC,
+                com.oneguard.netsec.data.DnsResolver.QUAD9
+            ),
+            singleCf
+        )
+
+        val singleAdGuard = com.oneguard.netsec.vpn.DoHClient.selectRaceCandidates(
+            listOf(com.oneguard.netsec.data.DnsResolver.ADGUARD)
+        )
+        assertEquals(
+            listOf(
+                com.oneguard.netsec.data.DnsResolver.ADGUARD,
+                com.oneguard.netsec.data.DnsResolver.CLOUDFLARE_SEC
+            ),
+            singleAdGuard
+        )
+
+        val multi = com.oneguard.netsec.vpn.DoHClient.selectRaceCandidates(
+            listOf(
+                com.oneguard.netsec.data.DnsResolver.ADGUARD,
+                com.oneguard.netsec.data.DnsResolver.QUAD9,
+                com.oneguard.netsec.data.DnsResolver.ADGUARD,
+                com.oneguard.netsec.data.DnsResolver.MULLVAD
+            )
+        )
+        assertEquals(
+            listOf(
+                com.oneguard.netsec.data.DnsResolver.ADGUARD,
+                com.oneguard.netsec.data.DnsResolver.QUAD9,
+                com.oneguard.netsec.data.DnsResolver.MULLVAD
+            ),
+            multi
+        )
+
+        val emptyFallback = com.oneguard.netsec.vpn.DoHClient.selectRaceCandidates(emptyList())
+        assertEquals(
+            listOf(
+                com.oneguard.netsec.data.DnsResolver.CLOUDFLARE_SEC,
+                com.oneguard.netsec.data.DnsResolver.QUAD9
+            ),
+            emptyFallback
+        )
+    }
 }

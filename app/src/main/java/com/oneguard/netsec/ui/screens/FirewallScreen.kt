@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.AlertDialog
@@ -92,8 +93,11 @@ fun FirewallScreen(
     updatingBlocklist: Boolean,
     blocklistMessage: String?,
     onToggleAppBlocked: (String, Boolean) -> Unit,
+    onToggleAppBypassed: (String, Boolean) -> Unit = { _, _ -> },
     onSwitchModeAndStart: (VpnMode) -> Unit,
     onSelectResolver: (DnsResolver) -> Unit,
+    onSelectAllResolvers: () -> Unit = {},
+    onResetResolvers: () -> Unit = {},
     onToggleDoh: (Boolean) -> Unit,
     onToggleAutoUpdate: (Boolean) -> Unit,
     onToggleAggressiveAdBlock: (Boolean) -> Unit,
@@ -136,7 +140,9 @@ fun FirewallScreen(
                 apps = apps,
                 loading = appsLoading,
                 onToggleAppBlocked = onToggleAppBlocked,
-                onActivateFirewallMode = { onSwitchModeAndStart(VpnMode.APP_FIREWALL) }
+                onToggleAppBypassed = onToggleAppBypassed,
+                onActivateFirewallMode = { onSwitchModeAndStart(VpnMode.APP_FIREWALL) },
+                onActivateDnsMode = { onSwitchModeAndStart(VpnMode.DNS_SHIELD) }
             )
             1 -> DnsBlockerTab(
                 config = config,
@@ -145,6 +151,8 @@ fun FirewallScreen(
                 message = blocklistMessage,
                 onActivateDnsMode = { onSwitchModeAndStart(VpnMode.DNS_SHIELD) },
                 onSelectResolver = onSelectResolver,
+                onSelectAllResolvers = onSelectAllResolvers,
+                onResetResolvers = onResetResolvers,
                 onToggleDoh = onToggleDoh,
                 onToggleAutoUpdate = onToggleAutoUpdate,
                 onToggleAggressive = onToggleAggressiveAdBlock,
@@ -177,16 +185,22 @@ private fun AppsFirewallTab(
     apps: List<InstalledAppInfo>,
     loading: Boolean,
     onToggleAppBlocked: (String, Boolean) -> Unit,
-    onActivateFirewallMode: () -> Unit
+    onToggleAppBypassed: (String, Boolean) -> Unit,
+    onActivateFirewallMode: () -> Unit,
+    onActivateDnsMode: () -> Unit
 ) {
     var search by remember { mutableStateOf("") }
     var filter by remember { mutableIntStateOf(0) }
+    var allowMode by remember { mutableStateOf(false) }
 
-    val filtered = remember(apps, search, filter) {
-        apps.filter { app ->
+    val selectedCount = if (allowMode) config.bypassedPackages.size else config.blockedPackages.size
+
+    val filtered = remember(apps, search, filter, allowMode, config.bypassedPackages) {
+        val base = apps.filter { app ->
+            val isSelected = if (allowMode) app.packageName in config.bypassedPackages else app.blocked
             val matchesFilter = when (filter) {
                 0 -> !app.isSystem
-                1 -> app.blocked
+                1 -> isSelected
                 2 -> true
                 else -> app.isSystem
             }
@@ -195,6 +209,15 @@ private fun AppsFirewallTab(
                 app.packageName.contains(search, true)
             matchesFilter && matchesSearch
         }
+        if (allowMode) {
+            base.sortedWith(
+                compareByDescending<InstalledAppInfo> { it.packageName in config.bypassedPackages }
+                    .thenBy { it.isSystem }
+                    .thenBy { it.appName.lowercase() }
+            )
+        } else {
+            base
+        }
     }
 
     LazyColumn(
@@ -202,7 +225,77 @@ private fun AppsFirewallTab(
         verticalArrangement = Arrangement.spacedBy(8.dp),
         contentPadding = PaddingValues(bottom = 16.dp)
     ) {
-        if (!(vpnStatus.running && vpnStatus.mode == VpnMode.APP_FIREWALL)) {
+        item {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val blockActive = !allowMode
+                val allowActive = allowMode
+                GlassCard(
+                    modifier = Modifier.weight(1f),
+                    borderColor = if (blockActive) GuardColors.Critical else GuardColors.Border,
+                    containerColor = if (blockActive) GuardColors.CriticalBg.copy(alpha = 0.55f) else GuardColors.Surface,
+                    onClick = { allowMode = false }
+                ) {
+                    Text(
+                        text = "Block Apps (${config.blockedPackages.size})",
+                        color = if (blockActive) GuardColors.Critical else GuardColors.TextSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text("App Firewall", color = GuardColors.TextMuted, fontSize = 10.sp)
+                }
+                GlassCard(
+                    modifier = Modifier.weight(1f),
+                    borderColor = if (allowActive) GuardColors.Safe else GuardColors.Border,
+                    containerColor = if (allowActive) GuardColors.SafeBg.copy(alpha = 0.55f) else GuardColors.Surface,
+                    onClick = { allowMode = true }
+                ) {
+                    Text(
+                        text = "Allowed Apps (${config.bypassedPackages.size})",
+                        color = if (allowActive) GuardColors.Safe else GuardColors.TextSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text("Bypass DNS Shield", color = GuardColors.TextMuted, fontSize = 10.sp)
+                }
+            }
+        }
+
+        if (allowMode) {
+            item {
+                val shieldActive = vpnStatus.running && vpnStatus.mode == VpnMode.DNS_SHIELD
+                GlassCard(
+                    borderColor = GuardColors.Safe.copy(alpha = 0.45f),
+                    containerColor = GuardColors.SafeBg.copy(alpha = 0.32f)
+                ) {
+                    Text(
+                        text = if (shieldActive) "DNS Shield Bypass List Active" else "Select Allowed / Bypass Apps",
+                        color = GuardColors.TextPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Selected apps bypass OneGuard DNS Shield and connect directly (useful for UPI, banking, or trusted apps). Changes apply automatically when DNS Shield is running.",
+                        color = GuardColors.TextSecondary,
+                        fontSize = 11.sp
+                    )
+                    if (!shieldActive) {
+                        Spacer(Modifier.height(8.dp))
+                        Button(
+                            onClick = onActivateDnsMode,
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = GuardColors.Safe, contentColor = GuardColors.Background),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                        ) {
+                            Text("Enable DNS Shield", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        } else if (!(vpnStatus.running && vpnStatus.mode == VpnMode.APP_FIREWALL)) {
             item {
                 GlassCard(
                     borderColor = GuardColors.Warning.copy(alpha = 0.5f),
@@ -245,14 +338,15 @@ private fun AppsFirewallTab(
             )
             Spacer(Modifier.height(6.dp))
             Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("User", "Blocked (${config.blockedPackages.size})", "All", "System").forEachIndexed { idx, label ->
+                val selectedLabel = if (allowMode) "Allowed ($selectedCount)" else "Blocked ($selectedCount)"
+                listOf("User", selectedLabel, "All", "System").forEachIndexed { idx, label ->
                     FilterChip(
                         selected = filter == idx,
                         onClick = { filter = idx },
                         label = { Text(label, fontSize = 11.sp) },
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = GuardColors.SafeBg,
-                            selectedLabelColor = GuardColors.Safe,
+                            selectedContainerColor = if (allowMode) GuardColors.SafeBg else GuardColors.CriticalBg,
+                            selectedLabelColor = if (allowMode) GuardColors.Safe else GuardColors.Critical,
                             labelColor = GuardColors.TextSecondary
                         )
                     )
@@ -262,18 +356,50 @@ private fun AppsFirewallTab(
 
         if (loading) {
             item { Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = GuardColors.Safe) } }
+        } else if (filtered.isEmpty()) {
+            item {
+                GlassCard {
+                    Text(
+                        text = if (filter == 1 && allowMode) "No apps allowed/bypassed yet. Toggle apps under User or All."
+                        else if (filter == 1) "No apps blocked yet. Toggle apps under User or All."
+                        else "No matching apps found.",
+                        color = GuardColors.TextSecondary,
+                        fontSize = 12.sp
+                    )
+                }
+            }
         } else {
             items(filtered, key = { it.packageName }) { app ->
-                AppRow(app = app, onToggle = { blocked -> onToggleAppBlocked(app.packageName, blocked) })
+                val isBypassed = app.packageName in config.bypassedPackages
+                AppRow(
+                    app = app,
+                    allowMode = allowMode,
+                    isBypassed = isBypassed,
+                    onToggle = { checked ->
+                        if (allowMode) onToggleAppBypassed(app.packageName, checked)
+                        else onToggleAppBlocked(app.packageName, checked)
+                    }
+                )
             }
         }
     }
 }
 
 @Composable
-private fun AppRow(app: InstalledAppInfo, onToggle: (Boolean) -> Unit) {
+private fun AppRow(
+    app: InstalledAppInfo,
+    allowMode: Boolean,
+    isBypassed: Boolean,
+    onToggle: (Boolean) -> Unit
+) {
     val bmp = remember(app.packageName) { drawableToBitmap(app.icon) }
-    GlassCard(borderColor = if (app.blocked) GuardColors.Critical.copy(alpha = 0.55f) else GuardColors.Border) {
+    val checked = if (allowMode) isBypassed else app.blocked
+    val borderColor = when {
+        allowMode && isBypassed -> GuardColors.Safe.copy(alpha = 0.65f)
+        !allowMode && app.blocked -> GuardColors.Critical.copy(alpha = 0.55f)
+        else -> GuardColors.Border
+    }
+    GlassCard(borderColor = borderColor) {
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             if (bmp != null) {
                 Image(bitmap = bmp.asImageBitmap(), contentDescription = null, modifier = Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)))
@@ -282,20 +408,33 @@ private fun AppRow(app: InstalledAppInfo, onToggle: (Boolean) -> Unit) {
             }
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(app.appName, color = GuardColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                    if (app.isSystem) {
-                        Spacer(Modifier.width(6.dp))
-                        RiskBadge("SYS", RiskLevel.INFO)
-                    }
+                    if (app.isSystem) RiskBadge("SYS", RiskLevel.INFO)
+                    if (isBypassed) RiskBadge("ALLOWED", RiskLevel.SAFE)
+                    else if (app.blocked) RiskBadge("BLOCKED", RiskLevel.CRITICAL)
                 }
                 Text(app.packageName, color = GuardColors.TextMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Spacer(Modifier.width(8.dp))
             Switch(
-                checked = app.blocked,
+                checked = checked,
                 onCheckedChange = onToggle,
-                colors = SwitchDefaults.colors(checkedThumbColor = GuardColors.TextPrimary, checkedTrackColor = GuardColors.Critical, uncheckedThumbColor = GuardColors.Safe, uncheckedTrackColor = GuardColors.SafeBg)
+                colors = if (allowMode) {
+                    SwitchDefaults.colors(
+                        checkedThumbColor = GuardColors.Background,
+                        checkedTrackColor = GuardColors.Safe,
+                        uncheckedThumbColor = GuardColors.TextSecondary,
+                        uncheckedTrackColor = GuardColors.SurfaceElevated
+                    )
+                } else {
+                    SwitchDefaults.colors(
+                        checkedThumbColor = GuardColors.TextPrimary,
+                        checkedTrackColor = GuardColors.Critical,
+                        uncheckedThumbColor = GuardColors.Safe,
+                        uncheckedTrackColor = GuardColors.SafeBg
+                    )
+                }
             )
         }
     }
@@ -309,6 +448,8 @@ private fun DnsBlockerTab(
     message: String?,
     onActivateDnsMode: () -> Unit,
     onSelectResolver: (DnsResolver) -> Unit,
+    onSelectAllResolvers: () -> Unit,
+    onResetResolvers: () -> Unit,
     onToggleDoh: (Boolean) -> Unit,
     onToggleAutoUpdate: (Boolean) -> Unit,
     onToggleAggressive: (Boolean) -> Unit,
@@ -428,21 +569,86 @@ private fun DnsBlockerTab(
             }
         }
 
-        // Upstream DNS Resolvers
-        item { SectionHeader(title = "Upstream DNS Resolver") }
+        // Upstream DNS Resolvers (multi-select)
+        item {
+            val count = config.selectedResolvers.size
+            val allSelected = count == DnsResolver.entries.size
+            val isDefault = count == 1 && config.selectedResolvers.first() == DnsResolver.CLOUDFLARE_SEC
+            SectionHeader(title = "Upstream DNS Resolvers")
+            Spacer(Modifier.height(4.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = when {
+                        count > 1 && config.hedgedDohEnabled -> "$count selected · Racing simultaneously (fastest wins)"
+                        count > 1 -> "$count selected · Failover in numbered order"
+                        else -> "1 selected · Tap multiple to race or failover"
+                    },
+                    color = GuardColors.TextSecondary,
+                    fontSize = 11.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(
+                        onClick = onSelectAllResolvers,
+                        enabled = !allSelected,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, if (!allSelected) GuardColors.Safe else GuardColors.Border),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                        modifier = Modifier.height(28.dp)
+                    ) {
+                        Text("Select All", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = if (!allSelected) GuardColors.Safe else GuardColors.TextMuted)
+                    }
+                    OutlinedButton(
+                        onClick = onResetResolvers,
+                        enabled = !isDefault,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, if (!isDefault) GuardColors.Info else GuardColors.Border),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                        modifier = Modifier.height(28.dp)
+                    ) {
+                        Text("Reset (1)", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = if (!isDefault) GuardColors.Info else GuardColors.TextMuted)
+                    }
+                }
+            }
+        }
         items(DnsResolver.entries) { resolver ->
-            val selected = config.resolver == resolver
+            val selectedIdx = config.selectedResolvers.indexOf(resolver)
+            val selected = selectedIdx >= 0
             GlassCard(
                 borderColor = if (selected) GuardColors.Safe else GuardColors.Border,
                 containerColor = if (selected) GuardColors.SafeBg.copy(alpha = 0.45f) else GuardColors.Surface,
                 onClick = { onSelectResolver(resolver) }
             ) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(resolver.displayName, color = GuardColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         Text("${resolver.ip} · ${resolver.tag}", color = GuardColors.TextSecondary, fontSize = 11.sp)
                     }
-                    if (selected) Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = GuardColors.Safe)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (selected) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(GuardColors.Safe.copy(alpha = 0.2f))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = "#${selectedIdx + 1}",
+                                    color = GuardColors.Safe,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Icon(Icons.Rounded.CheckCircle, contentDescription = "Selected", tint = GuardColors.Safe)
+                        } else {
+                            Icon(Icons.Rounded.RadioButtonUnchecked, contentDescription = "Not selected", tint = GuardColors.TextMuted)
+                        }
+                    }
                 }
             }
         }

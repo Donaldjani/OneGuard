@@ -83,11 +83,13 @@ data class GuardConfigUiState(
     val snoozeUntilMs: Long = 0L,
     val vpnMode: VpnMode = VpnMode.DNS_SHIELD,
     val resolver: DnsResolver = DnsResolver.CLOUDFLARE_SEC,
+    val selectedResolvers: List<DnsResolver> = listOf(DnsResolver.CLOUDFLARE_SEC),
     val dohEnabled: Boolean = true,
     val blockCategories: Set<BlockCategory> = BlockCategory.entries.toSet(),
     val customBlockDomains: Set<String> = emptySet(),
     val customAllowDomains: Set<String> = emptySet(),
     val blockedPackages: Set<String> = emptySet(),
+    val bypassedPackages: Set<String> = emptySet(),
     val builtinDomainCount: Int = 0,
     val communityDomainCount: Int = 0,
     val communityUpdatedAt: Long = 0L,
@@ -270,11 +272,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             snoozeUntilMs = prefs.snoozeUntilMs,
             vpnMode = prefs.vpnMode,
             resolver = prefs.dnsResolver,
+            selectedResolvers = prefs.dnsResolvers,
             dohEnabled = prefs.dohEnabled,
             blockCategories = prefs.blockCategories,
             customBlockDomains = prefs.customBlockDomains,
             customAllowDomains = prefs.customAllowDomains,
             blockedPackages = prefs.blockedPackages,
+            bypassedPackages = prefs.bypassedPackages,
             builtinDomainCount = app.blocklistEngine.builtinCount(),
             communityDomainCount = app.blocklistEngine.communityCount(),
             communityUpdatedAt = prefs.communityUpdatedAt,
@@ -350,7 +354,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setVpnMode(mode: VpnMode) { prefs.vpnMode = mode; _config.value = readConfigState(); GuardVpnService.reload(app) }
-    fun setDnsResolver(resolver: DnsResolver) { prefs.dnsResolver = resolver; _config.value = readConfigState(); GuardVpnService.reload(app) }
+    fun setDnsResolver(resolver: DnsResolver) { prefs.dnsResolver = resolver; _config.value = readConfigState(); GuardVpnService.refreshStatusNotification(app) }
+    fun toggleDnsResolver(resolver: DnsResolver) { prefs.toggleDnsResolver(resolver); _config.value = readConfigState(); GuardVpnService.refreshStatusNotification(app) }
+    fun selectAllResolvers() { prefs.dnsResolvers = DnsResolver.entries.toList(); _config.value = readConfigState(); GuardVpnService.refreshStatusNotification(app) }
+    fun resetResolversToDefault() { prefs.dnsResolvers = listOf(DnsResolver.CLOUDFLARE_SEC); _config.value = readConfigState(); GuardVpnService.refreshStatusNotification(app) }
     fun setDohEnabled(enabled: Boolean) { prefs.dohEnabled = enabled; _config.value = readConfigState(); GuardVpnService.reload(app) }
 
     fun toggleCategory(category: BlockCategory) {
@@ -394,13 +401,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleAppBlocked(packageName: String, blocked: Boolean) {
+        val wasBypassed = packageName in prefs.bypassedPackages
         prefs.setAppBlocked(packageName, blocked)
         _config.value = readConfigState()
         _installedApps.value = _installedApps.value
             .map { if (it.packageName == packageName) it.copy(blocked = blocked) else it }
             .sortedWith(compareByDescending<InstalledAppInfo> { it.blocked }.thenBy { it.isSystem }.thenBy { it.appName.lowercase() })
-        if (vpnStatus.value.running && vpnStatus.value.mode == VpnMode.APP_FIREWALL) {
-            if (prefs.blockedPackages.isEmpty()) GuardVpnService.stop(app) else GuardVpnService.reload(app)
+        if (vpnStatus.value.running) {
+            if (vpnStatus.value.mode == VpnMode.APP_FIREWALL) {
+                if (prefs.blockedPackages.isEmpty()) GuardVpnService.stop(app) else GuardVpnService.reload(app)
+            } else if (wasBypassed && vpnStatus.value.mode == VpnMode.DNS_SHIELD) {
+                GuardVpnService.reload(app)
+            }
+        }
+    }
+
+    fun toggleAppBypassed(packageName: String, bypassed: Boolean) {
+        prefs.setAppBypassed(packageName, bypassed)
+        _config.value = readConfigState()
+        if (bypassed) {
+            _installedApps.value = _installedApps.value
+                .map { if (it.packageName == packageName) it.copy(blocked = false) else it }
+                .sortedWith(compareByDescending<InstalledAppInfo> { it.blocked }.thenBy { it.isSystem }.thenBy { it.appName.lowercase() })
+        }
+        if (vpnStatus.value.running && vpnStatus.value.mode == VpnMode.DNS_SHIELD) {
+            GuardVpnService.reload(app)
         }
     }
 
@@ -510,7 +535,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val lh = app.linkWatchdog.snapshot.value
         val st = vpnStatus.value
         return buildString {
-            appendLine("OneGuard v1.6.1 Diagnostics")
+            appendLine("OneGuard v1.7.0 Diagnostics")
             appendLine("Device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} (SDK ${android.os.Build.VERSION.SDK_INT})")
             appendLine("VPN: running=${st.running}, mode=${st.mode.name}, lastError=${st.lastError ?: "none"}")
             appendLine("Links: wifi=${lh.wifiAvailable}(${lh.wifiInterface} ${lh.wifiDownMbps}M) cell=${lh.cellularAvailable}(${lh.cellularInterface} ${lh.cellularDownMbps}M)")

@@ -26,7 +26,7 @@ import javax.net.ssl.SSLSocketFactory
  */
 object DoHClient {
 
-    private val hedgePool = Executors.newFixedThreadPool(8) { r ->
+    private val hedgePool = Executors.newFixedThreadPool(12) { r ->
         Thread(r, "OneGuard-DoH-Race").apply { isDaemon = true }
     }
 
@@ -37,6 +37,17 @@ object DoHClient {
         val error: String? = null
     )
 
+    internal fun selectRaceCandidates(selected: List<DnsResolver>): List<DnsResolver> {
+        val unique = selected.distinct().ifEmpty { listOf(DnsResolver.CLOUDFLARE_SEC) }
+        return if (unique.size >= 2) {
+            unique
+        } else {
+            val primary = unique.first()
+            val backup = if (primary == DnsResolver.CLOUDFLARE_SEC) DnsResolver.QUAD9 else DnsResolver.CLOUDFLARE_SEC
+            listOf(primary, backup)
+        }
+    }
+
     fun resolve(
         queryBytes: ByteArray,
         resolver: DnsResolver,
@@ -45,50 +56,76 @@ object DoHClient {
         dotFallback: Boolean = true,
         protectSocket: (Socket) -> Boolean,
         protectDatagram: (DatagramSocket) -> Boolean
+    ): ForwardResult = resolve(
+        queryBytes = queryBytes,
+        resolvers = listOf(resolver),
+        useDoh = useDoh,
+        hedgedRacing = hedgedRacing,
+        dotFallback = dotFallback,
+        protectSocket = protectSocket,
+        protectDatagram = protectDatagram
+    )
+
+    fun resolve(
+        queryBytes: ByteArray,
+        resolvers: List<DnsResolver>,
+        useDoh: Boolean,
+        hedgedRacing: Boolean = true,
+        dotFallback: Boolean = true,
+        protectSocket: (Socket) -> Boolean,
+        protectDatagram: (DatagramSocket) -> Boolean
     ): ForwardResult {
+        val ordered = resolvers.distinct().ifEmpty { listOf(DnsResolver.CLOUDFLARE_SEC) }
         val start = System.currentTimeMillis()
         if (useDoh) {
             if (hedgedRacing) {
-                val secondary = if (resolver == DnsResolver.CLOUDFLARE_SEC) DnsResolver.QUAD9 else DnsResolver.CLOUDFLARE_SEC
-                val winner = raceDoh(queryBytes, resolver, secondary, protectSocket)
+                val candidates = selectRaceCandidates(ordered)
+                val winner = raceDoh(queryBytes, candidates, protectSocket)
                 if (winner != null) {
-                    return ForwardResult(winner.first, "DoH Race (${winner.second.displayName})", System.currentTimeMillis() - start)
+                    val label = if (ordered.size >= 2) "DoH Race ${ordered.size} (${winner.second.displayName})" else "DoH Race (${winner.second.displayName})"
+                    return ForwardResult(winner.first, label, System.currentTimeMillis() - start)
                 }
             } else {
-                val dohRes = resolveOverDohRaw(queryBytes, resolver, protectSocket)
-                if (dohRes != null) {
-                    return ForwardResult(dohRes, "DoH", System.currentTimeMillis() - start)
+                for (r in ordered) {
+                    val dohRes = resolveOverDohRaw(queryBytes, r, protectSocket)
+                    if (dohRes != null) {
+                        return ForwardResult(dohRes, "DoH (${r.displayName})", System.currentTimeMillis() - start)
+                    }
                 }
             }
         }
 
         if (dotFallback) {
-            val dotRes = DoTClient.resolve(queryBytes, resolver, protectSocket)
-            if (dotRes != null) {
-                return ForwardResult(dotRes, "DoT/853", System.currentTimeMillis() - start)
+            for (r in ordered) {
+                val dotRes = DoTClient.resolve(queryBytes, r, protectSocket)
+                if (dotRes != null) {
+                    return ForwardResult(dotRes, "DoT/853 (${r.displayName})", System.currentTimeMillis() - start)
+                }
             }
         }
 
-        val udpRes = resolveOverUdp(queryBytes, resolver.ip, protectDatagram)
-        val elapsed = System.currentTimeMillis() - start
-        return if (udpRes != null) {
-            ForwardResult(udpRes, if (useDoh) "UDP (fallback)" else "UDP", elapsed)
-        } else {
-            ForwardResult(null, "Failed", elapsed, "All upstream resolvers timed out")
+        for (r in ordered) {
+            val udpRes = resolveOverUdp(queryBytes, r.ip, protectDatagram)
+            if (udpRes != null) {
+                val elapsed = System.currentTimeMillis() - start
+                val tag = if (useDoh) "UDP fallback (${r.displayName})" else "UDP (${r.displayName})"
+                return ForwardResult(udpRes, tag, elapsed)
+            }
         }
+        return ForwardResult(null, "Failed", System.currentTimeMillis() - start, "All ${ordered.size} upstream resolver(s) timed out")
     }
 
     private fun raceDoh(
         queryBytes: ByteArray,
-        primary: DnsResolver,
-        secondary: DnsResolver,
+        candidates: List<DnsResolver>,
         protectSocket: (Socket) -> Boolean
     ): Pair<ByteArray, DnsResolver>? {
         val winner = AtomicReference<Pair<ByteArray, DnsResolver>?>(null)
         val done = CountDownLatch(1)
+        val total = candidates.size
         val finishedCount = java.util.concurrent.atomic.AtomicInteger(0)
 
-        for (r in listOf(primary, secondary)) {
+        for (r in candidates) {
             try {
                 hedgePool.execute {
                     try {
@@ -97,13 +134,13 @@ object DoHClient {
                             done.countDown()
                         }
                     } finally {
-                        if (finishedCount.incrementAndGet() == 2) {
+                        if (finishedCount.incrementAndGet() >= total) {
                             done.countDown()
                         }
                     }
                 }
             } catch (_: Throwable) {
-                if (finishedCount.incrementAndGet() == 2) done.countDown()
+                if (finishedCount.incrementAndGet() >= total) done.countDown()
             }
         }
         try { done.await(3200L, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) {}

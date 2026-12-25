@@ -77,6 +77,15 @@ class GuardVpnService : VpnService() {
                     START_STICKY
                 }
 
+                ACTION_REFRESH_NOTIF -> {
+                    val app = application as? OneGuardApp
+                    if (running.get() && app != null) {
+                        _status.value = _status.value.copy(activeResolver = app.prefs.dnsResolver)
+                        refreshNotificationIfNeeded(app, force = true)
+                    }
+                    if (running.get()) START_STICKY else START_NOT_STICKY
+                }
+
                 else -> START_NOT_STICKY
             }
         } catch (t: Throwable) {
@@ -173,7 +182,10 @@ class GuardVpnService : VpnService() {
             VpnMode.DNS_SHIELD -> {
                 val enc = if (app.prefs.dohEnabled) "DoH" else "UDP"
                 val agg = if (app.prefs.aggressiveAdBlock) " · Aggressive" else ""
-                "DNS Shield · ${resolver.displayName} ($enc)$agg$linkTag"
+                val resList = app.prefs.dnsResolvers
+                val resLabel = if (resList.size > 1) "${resList.size} DNS ${if (app.prefs.hedgedDohEnabled) "Racing" else "Failover"}" else resolver.displayName
+                val bypassTag = app.prefs.bypassedPackages.size.takeIf { it > 0 }?.let { " · $it allowed" }.orEmpty()
+                "DNS Shield · $resLabel ($enc)$agg$bypassTag$linkTag"
             }
             VpnMode.APP_FIREWALL -> {
                 "App Firewall · Blocking $blockedCount app(s)$linkTag"
@@ -317,6 +329,13 @@ class GuardVpnService : VpnService() {
                 try {
                     builder.addDisallowedApplication(packageName)
                 } catch (_: PackageManager.NameNotFoundException) {}
+                app.prefs.bypassedPackages
+                    .filter { it != packageName }
+                    .forEach { pkg ->
+                        try {
+                            builder.addDisallowedApplication(pkg)
+                        } catch (_: PackageManager.NameNotFoundException) {}
+                    }
             }
 
             VpnMode.APP_FIREWALL -> {
@@ -494,7 +513,7 @@ class GuardVpnService : VpnService() {
             if (!cached.isStale) return
         }
 
-        val resolver = app.prefs.dnsResolver
+        val resolvers = app.prefs.dnsResolvers
         val useDoh = app.prefs.dohEnabled
         val hedged = app.prefs.hedgedDohEnabled
         val dotFallback = app.prefs.dotFallbackEnabled
@@ -506,7 +525,7 @@ class GuardVpnService : VpnService() {
                     if (!running.get()) return@execute
                     val result = DoHClient.resolve(
                         queryBytes = dnsBytes,
-                        resolver = resolver,
+                        resolvers = resolvers,
                         useDoh = useDoh,
                         hedgedRacing = hedged,
                         dotFallback = dotFallback,
@@ -521,12 +540,13 @@ class GuardVpnService : VpnService() {
                         }
                     }
                     if (!alreadyReplied) {
+                        val okLabel = if (resolvers.size > 1) "${resolvers.size} DNS" else resolvers.first().displayName
                         app.trafficLogStore.record(
                             type = TrafficType.DNS,
                             target = query.domain,
                             queryTypeOrProto = query.qTypeLabel(),
                             blocked = false,
-                            reason = if (upstreamBytes != null) resolver.displayName else (result.error ?: "Failed"),
+                            reason = if (upstreamBytes != null) okLabel else (result.error ?: "Failed"),
                             source = decision.source,
                             latencyMs = result.latencyMs,
                             detail = result.transport
@@ -652,6 +672,7 @@ class GuardVpnService : VpnService() {
         const val ACTION_START = "com.oneguard.netsec.action.START"
         const val ACTION_STOP = "com.oneguard.netsec.action.STOP"
         const val ACTION_RELOAD = "com.oneguard.netsec.action.RELOAD"
+        const val ACTION_REFRESH_NOTIF = "com.oneguard.netsec.action.REFRESH_NOTIF"
 
         private const val NOTIF_ID = 1001
         private const val VPN_CLIENT_IP = "10.111.222.1"
@@ -706,6 +727,15 @@ class GuardVpnService : VpnService() {
                 try {
                     val intent = Intent(context, GuardVpnService::class.java).apply { action = ACTION_RELOAD }
                     context.startForegroundService(intent)
+                } catch (_: Throwable) {}
+            }
+        }
+
+        fun refreshStatusNotification(context: Context) {
+            if (_status.value.running) {
+                try {
+                    val intent = Intent(context, GuardVpnService::class.java).apply { action = ACTION_REFRESH_NOTIF }
+                    context.startService(intent)
                 } catch (_: Throwable) {}
             }
         }

@@ -92,8 +92,50 @@ class GuardPreferences(context: Context) {
         set(value) = prefs.edit().putString(KEY_VPN_MODE, value.name).apply()
 
     var dnsResolver: DnsResolver
-        get() = DnsResolver.fromId(prefs.getString(KEY_DNS_RESOLVER, DnsResolver.CLOUDFLARE_SEC.id))
-        set(value) = prefs.edit().putString(KEY_DNS_RESOLVER, value.id).apply()
+        get() = dnsResolvers.first()
+        set(value) {
+            dnsResolvers = listOf(value)
+        }
+
+    var dnsResolvers: List<DnsResolver>
+        get() {
+            val raw = prefs.getString(KEY_DNS_RESOLVERS, null)
+            if (!raw.isNullOrBlank()) {
+                val parsed = raw.split(',')
+                    .mapNotNull { id ->
+                        val trimmed = id.trim()
+                        DnsResolver.entries.firstOrNull { it.id == trimmed }
+                    }
+                    .distinct()
+                if (parsed.isNotEmpty()) return parsed
+            }
+            val legacy = DnsResolver.fromId(prefs.getString(KEY_DNS_RESOLVER, DnsResolver.CLOUDFLARE_SEC.id))
+            return listOf(legacy)
+        }
+        set(value) {
+            val safe = value.distinct().ifEmpty { listOf(DnsResolver.CLOUDFLARE_SEC) }
+            prefs.edit()
+                .putString(KEY_DNS_RESOLVERS, safe.joinToString(",") { it.id })
+                .putString(KEY_DNS_RESOLVER, safe.first().id)
+                .apply()
+        }
+
+    fun toggleDnsResolver(resolver: DnsResolver): Boolean {
+        val current = dnsResolvers.toMutableList()
+        return if (resolver in current) {
+            if (current.size <= 1) {
+                false // always keep at least 1 upstream resolver active
+            } else {
+                current.remove(resolver)
+                dnsResolvers = current
+                true
+            }
+        } else {
+            current.add(resolver)
+            dnsResolvers = current
+            true
+        }
+    }
 
     var dohEnabled: Boolean
         get() = prefs.getBoolean(KEY_DOH_ENABLED, true)
@@ -136,6 +178,10 @@ class GuardPreferences(context: Context) {
     var blockedPackages: Set<String>
         get() = (prefs.getStringSet(KEY_BLOCKED_APPS, emptySet()) ?: emptySet()).toSet()
         set(value) = prefs.edit().putStringSet(KEY_BLOCKED_APPS, value.toSet()).apply()
+
+    var bypassedPackages: Set<String>
+        get() = (prefs.getStringSet(KEY_BYPASSED_APPS, emptySet()) ?: emptySet()).toSet()
+        set(value) = prefs.edit().putStringSet(KEY_BYPASSED_APPS, value.toSet()).apply()
 
     var communityUpdatedAt: Long
         get() = prefs.getLong(KEY_COMMUNITY_UPDATED, 0L)
@@ -181,13 +227,28 @@ class GuardPreferences(context: Context) {
         } else {
             blockedPackages - packageName
         }
+        if (blocked) {
+            bypassedPackages = bypassedPackages - packageName
+        }
+    }
+
+    fun setAppBypassed(packageName: String, bypassed: Boolean) {
+        bypassedPackages = if (bypassed) {
+            bypassedPackages + packageName
+        } else {
+            bypassedPackages - packageName
+        }
+        if (bypassed) {
+            blockedPackages = blockedPackages - packageName
+        }
     }
 
     fun exportBackupJson(): String {
         val root = JSONObject()
-        root.put("version", 2)
+        root.put("version", 3)
         root.put("vpnMode", vpnMode.name)
         root.put("dnsResolver", dnsResolver.id)
+        root.put("dnsResolvers", JSONArray(dnsResolvers.map { it.id }))
         root.put("dohEnabled", dohEnabled)
         root.put("alertsEnabled", alertsEnabled)
         root.put("autoUpdateBlocklist", autoUpdateBlocklist)
@@ -197,6 +258,7 @@ class GuardPreferences(context: Context) {
         root.put("customBlock", JSONArray(customBlockDomains.sorted()))
         root.put("customAllow", JSONArray(customAllowDomains.sorted()))
         root.put("blockedPackages", JSONArray(blockedPackages.sorted()))
+        root.put("bypassedPackages", JSONArray(bypassedPackages.sorted()))
         return root.toString(2)
     }
 
@@ -206,8 +268,18 @@ class GuardPreferences(context: Context) {
             obj.optString("vpnMode").takeIf { it.isNotBlank() }?.let {
                 try { vpnMode = VpnMode.valueOf(it) } catch (_: Exception) {}
             }
-            obj.optString("dnsResolver").takeIf { it.isNotBlank() }?.let {
-                dnsResolver = DnsResolver.fromId(it)
+            val multiArr = obj.optJSONArray("dnsResolvers")
+            if (multiArr != null && multiArr.length() > 0) {
+                val restored = mutableListOf<DnsResolver>()
+                for (i in 0 until multiArr.length()) {
+                    val id = multiArr.optString(i).trim()
+                    DnsResolver.entries.firstOrNull { it.id == id }?.let { restored.add(it) }
+                }
+                if (restored.isNotEmpty()) dnsResolvers = restored
+            } else {
+                obj.optString("dnsResolver").takeIf { it.isNotBlank() }?.let {
+                    dnsResolver = DnsResolver.fromId(it)
+                }
             }
             if (obj.has("dohEnabled")) dohEnabled = obj.optBoolean("dohEnabled", dohEnabled)
             if (obj.has("alertsEnabled")) alertsEnabled = obj.optBoolean("alertsEnabled", alertsEnabled)
@@ -236,12 +308,14 @@ class GuardPreferences(context: Context) {
             val blk = readSet("customBlock")
             val alw = readSet("customAllow")
             val apps = readSet("blockedPackages")
+            val bypassed = readSet("bypassedPackages")
             if (blk != null) customBlockDomains = blk
             if (alw != null) customAllowDomains = alw
             if (apps != null) blockedPackages = apps
+            if (bypassed != null) bypassedPackages = bypassed
 
             Result.success(
-                "Restored ${blk?.size ?: 0} block rules, ${alw?.size ?: 0} allow rules, ${apps?.size ?: 0} blocked apps."
+                "Restored ${blk?.size ?: 0} block rules, ${alw?.size ?: 0} allow rules, ${apps?.size ?: 0} blocked, ${bypassed?.size ?: 0} allowed apps."
             )
         } catch (e: Exception) {
             Result.failure(IllegalArgumentException("Invalid backup JSON: ${e.message}"))
@@ -356,11 +430,13 @@ class GuardPreferences(context: Context) {
         private const val KEY_BLOCK_HTTPS_SVCB = "block_https_svcb"
         private const val KEY_VPN_MODE = "vpn_mode"
         private const val KEY_DNS_RESOLVER = "dns_resolver"
+        private const val KEY_DNS_RESOLVERS = "dns_resolvers_multi"
         private const val KEY_DOH_ENABLED = "doh_enabled"
         private const val KEY_BLOCK_CATEGORIES = "block_categories"
         private const val KEY_CUSTOM_BLOCK = "custom_block_domains"
         private const val KEY_CUSTOM_ALLOW = "custom_allow_domains"
         private const val KEY_BLOCKED_APPS = "blocked_packages"
+        private const val KEY_BYPASSED_APPS = "bypassed_packages"
         private const val KEY_WIFI_FINGERPRINTS = "wifi_fingerprints"
         private const val KEY_LAN_DEVICES = "lan_devices"
         private const val KEY_COMMUNITY_UPDATED = "community_updated_at"

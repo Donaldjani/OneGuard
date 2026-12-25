@@ -129,7 +129,7 @@ fun DashboardScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "OneGuard v1.6.1",
+                        text = "OneGuard v1.7",
                         color = GuardColors.TextPrimary,
                         fontSize = 22.sp,
                         fontWeight = FontWeight.ExtraBold
@@ -249,9 +249,16 @@ fun DashboardScreen(
                         Text(
                             text = if (vpnStatus.running) {
                                 when (vpnStatus.mode) {
-                                    VpnMode.DNS_SHIELD ->
-                                        "${vpnStatus.activeResolver.displayName} (${if (config.dohEnabled) "DoH" else "UDP"})" +
-                                            if (config.aggressiveAdBlock) " · Aggressive" else " · IPv4+IPv6"
+                                    VpnMode.DNS_SHIELD -> {
+                                        val resLabel = if (config.selectedResolvers.size > 1) {
+                                            "${config.selectedResolvers.size} DNS ${if (config.hedgedDohEnabled) "Racing" else "Failover"}"
+                                        } else {
+                                            vpnStatus.activeResolver.displayName
+                                        }
+                                        val bypassNote = if (config.bypassedPackages.isNotEmpty()) " · ${config.bypassedPackages.size} bypassed" else ""
+                                        "$resLabel (${if (config.dohEnabled) "DoH" else "UDP"})" +
+                                            (if (config.aggressiveAdBlock) " · Aggressive" else " · IPv4+IPv6") + bypassNote
+                                    }
                                     VpnMode.APP_FIREWALL ->
                                         "Blocking ${vpnStatus.blockedAppsCount} app(s) with TLS SNI log."
                                 }

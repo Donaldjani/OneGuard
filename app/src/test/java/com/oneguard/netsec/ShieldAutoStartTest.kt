@@ -16,6 +16,8 @@ class ShieldAutoStartTest {
         assertTrue(cfg.dualLinkDownloadEnabled)
         assertTrue(cfg.hedgedDohEnabled)
         assertTrue(cfg.dotFallbackEnabled)
+        assertTrue(cfg.selectedResolvers.isNotEmpty())
+        assertTrue(cfg.bypassedPackages.isEmpty())
     }
 
     @Test
