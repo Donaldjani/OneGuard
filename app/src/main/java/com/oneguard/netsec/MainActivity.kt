@@ -268,6 +268,24 @@ class MainActivity : FragmentActivity() {
                     if (!vpnStatus.running) startShieldWithPermissions()
                 }
 
+                // Default ON when app starts (runs once per launch so manual Stop Shield is respected)
+                var autoStartAttempted by rememberSaveable { mutableStateOf(false) }
+                LaunchedEffect(Unit) {
+                    if (com.oneguard.netsec.vpn.ShieldAutoStartPolicy.shouldAutoStartOnOpen(
+                            alreadyAttempted = autoStartAttempted,
+                            autoStartEnabled = config.autoStartOnAppOpen,
+                            shieldRunning = vpnStatus.running
+                        )
+                    ) {
+                        autoStartAttempted = true
+                        kotlinx.coroutines.delay(350L)
+                        if (!GuardVpnService.status.value.running) {
+                            GuardVpnService.reportUiEvent(this@MainActivity, "UI_AUTO_START")
+                            startShieldWithPermissions()
+                        }
+                    }
+                }
+
                 if (showSuite) {
                     SuiteScreen(
                         config = config,
@@ -296,6 +314,7 @@ class MainActivity : FragmentActivity() {
                         onToggleHedgedDoh = { viewModel.setHedgedDoh(it) },
                         onToggleDotFallback = { viewModel.setDotFallback(it) },
                         onToggleCaptiveAutoPause = { viewModel.setCaptiveAutoPause(it) },
+                        onToggleAutoOpen = { viewModel.setAutoStartOnAppOpen(it) },
                         onToggleAutoBoot = { viewModel.setAutoStartOnBoot(it) },
                         onToggleDualLinkDl = { viewModel.setDualLinkDownload(it) },
                         onToggleBiometric = { viewModel.setBiometricLock(it) },

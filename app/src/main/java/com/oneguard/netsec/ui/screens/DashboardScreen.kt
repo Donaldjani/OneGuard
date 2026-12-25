@@ -129,7 +129,7 @@ fun DashboardScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "OneGuard v1.5.1",
+                        text = "OneGuard v1.6",
                         color = GuardColors.TextPrimary,
                         fontSize = 22.sp,
                         fontWeight = FontWeight.ExtraBold

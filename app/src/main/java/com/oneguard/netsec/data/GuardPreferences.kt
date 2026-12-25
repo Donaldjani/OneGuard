@@ -43,8 +43,12 @@ class GuardPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_DOT_FALLBACK, true)
         set(value) = prefs.edit().putBoolean(KEY_DOT_FALLBACK, value).apply()
 
+    var autoStartOnAppOpen: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_START_OPEN, true)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_START_OPEN, value).apply()
+
     var autoStartOnBoot: Boolean
-        get() = prefs.getBoolean(KEY_AUTO_BOOT, false)
+        get() = prefs.getBoolean(KEY_AUTO_BOOT, true)
         set(value) = prefs.edit().putBoolean(KEY_AUTO_BOOT, value).apply()
 
     var biometricLockEnabled: Boolean
@@ -366,6 +370,7 @@ class GuardPreferences(context: Context) {
         private const val KEY_SCAN_HISTORY = "scan_history_json"
         private const val KEY_HEDGED_DOH = "hedged_doh"
         private const val KEY_DOT_FALLBACK = "dot_fallback"
+        private const val KEY_AUTO_START_OPEN = "auto_start_open"
         private const val KEY_AUTO_BOOT = "auto_start_boot"
         private const val KEY_BIOMETRIC_LOCK = "biometric_lock"
         private const val KEY_SCREENSHOT_SHIELD = "screenshot_shield"

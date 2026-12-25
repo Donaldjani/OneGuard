@@ -73,7 +73,8 @@ data class GuardConfigUiState(
     val blockHttpsSvcbBypass: Boolean = true,
     val hedgedDohEnabled: Boolean = true,
     val dotFallbackEnabled: Boolean = true,
-    val autoStartOnBoot: Boolean = false,
+    val autoStartOnAppOpen: Boolean = true,
+    val autoStartOnBoot: Boolean = true,
     val biometricLockEnabled: Boolean = false,
     val screenshotShieldEnabled: Boolean = false,
     val captiveAutoPauseEnabled: Boolean = true,
@@ -259,6 +260,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             blockHttpsSvcbBypass = prefs.blockHttpsSvcbBypass,
             hedgedDohEnabled = prefs.hedgedDohEnabled,
             dotFallbackEnabled = prefs.dotFallbackEnabled,
+            autoStartOnAppOpen = prefs.autoStartOnAppOpen,
             autoStartOnBoot = prefs.autoStartOnBoot,
             biometricLockEnabled = prefs.biometricLockEnabled,
             screenshotShieldEnabled = prefs.screenshotShieldEnabled,
@@ -292,6 +294,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setHedgedDoh(v: Boolean) { prefs.hedgedDohEnabled = v; _config.value = readConfigState() }
     fun setDotFallback(v: Boolean) { prefs.dotFallbackEnabled = v; _config.value = readConfigState() }
     fun setCaptiveAutoPause(v: Boolean) { prefs.captiveAutoPauseEnabled = v; _config.value = readConfigState() }
+    fun setAutoStartOnAppOpen(v: Boolean) { prefs.autoStartOnAppOpen = v; _config.value = readConfigState() }
     fun setAutoStartOnBoot(v: Boolean) { prefs.autoStartOnBoot = v; _config.value = readConfigState() }
     fun setDualLinkDownload(v: Boolean) { prefs.dualLinkDownloadEnabled = v; _config.value = readConfigState() }
     fun setBiometricLock(v: Boolean) { prefs.biometricLockEnabled = v; _config.value = readConfigState() }
@@ -507,7 +510,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val lh = app.linkWatchdog.snapshot.value
         val st = vpnStatus.value
         return buildString {
-            appendLine("OneGuard v1.5.1 Diagnostics")
+            appendLine("OneGuard v1.6.0 Diagnostics")
             appendLine("Device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} (SDK ${android.os.Build.VERSION.SDK_INT})")
             appendLine("VPN: running=${st.running}, mode=${st.mode.name}, lastError=${st.lastError ?: "none"}")
             appendLine("Links: wifi=${lh.wifiAvailable}(${lh.wifiInterface} ${lh.wifiDownMbps}M) cell=${lh.cellularAvailable}(${lh.cellularInterface} ${lh.cellularDownMbps}M)")

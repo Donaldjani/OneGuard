@@ -100,6 +100,7 @@ fun SuiteScreen(
     onToggleHedgedDoh: (Boolean) -> Unit,
     onToggleDotFallback: (Boolean) -> Unit,
     onToggleCaptiveAutoPause: (Boolean) -> Unit,
+    onToggleAutoOpen: (Boolean) -> Unit = {},
     onToggleAutoBoot: (Boolean) -> Unit,
     onToggleDualLinkDl: (Boolean) -> Unit,
     onToggleBiometric: (Boolean) -> Unit,
@@ -257,6 +258,7 @@ fun SuiteScreen(
                 SuiteToggle("DoT Fallback (Port 853)", "Switches to DNS-over-TLS if DoH is blocked", config.dotFallbackEnabled, onToggleDotFallback)
                 SuiteToggle("Captive Portal Auto-Pause", "Lets hotel/cafe login pages load cleanly", config.captiveAutoPauseEnabled, onToggleCaptiveAutoPause)
                 SuiteToggle("Dual-Link Turbo Downloads", "Splits Range downloads across Wi-Fi + active 5G/4G", config.dualLinkDownloadEnabled, onToggleDualLinkDl)
+                SuiteToggle("Auto-Start Shield on App Open", "Turns protection on automatically when OneGuard opens (default ON)", config.autoStartOnAppOpen, onToggleAutoOpen)
                 SuiteToggle("Auto-Start Shield on Boot", "Restarts protection after reboot/update", config.autoStartOnBoot, onToggleAutoBoot)
                 SuiteToggle("Live Speed Meter Notification", "Shows live ↓/↑ KB/s or Mbps in status bar", speedMeterRunning, onToggleSpeedMeter)
                 SuiteToggle("Biometric Fingerprint Lock", "Require fingerprint to open OneGuard", config.biometricLockEnabled, onToggleBiometric)
