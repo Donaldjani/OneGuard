@@ -7,11 +7,11 @@ import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.view.WindowManager
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
@@ -51,6 +51,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -77,6 +78,94 @@ class MainActivity : FragmentActivity() {
         viewModel.refreshBatteryState()
         viewModel.refreshCellular()
         viewModel.refreshLinkHealth()
+    }
+
+    @Deprecated("Deprecated in Java")
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_VPN_CONSENT) {
+            if (resultCode == RESULT_OK) {
+                GuardVpnService.reportUiEvent(this, "UI_CONSENT_OK")
+                GuardVpnService.start(this)
+            } else {
+                GuardVpnService.reportUiEvent(
+                    this,
+                    "UI_CONSENT_CANCEL code=$resultCode",
+                    "VPN permission cancelled or blocked (code $resultCode). Check Settings → VPN for another active/Always-on VPN or screen overlay."
+                )
+            }
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    @Suppress("DEPRECATION")
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        when (requestCode) {
+            REQ_POST_NOTIF -> {
+                val granted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
+                GuardVpnService.reportUiEvent(this, "UI_NOTIF_RESULT granted=$granted")
+                Handler(Looper.getMainLooper()).postDelayed({
+                    launchVpnConsentOrStart()
+                }, 120L)
+            }
+            REQ_LOCATION -> {
+                viewModel.runWifiAudit(triggerScan = true)
+                viewModel.refreshCellular()
+            }
+            REQ_BLE -> {
+                viewModel.scanBleTrackers()
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun launchVpnConsentOrStart() {
+        try {
+            val prep = VpnService.prepare(this)
+            if (prep != null) {
+                GuardVpnService.reportUiEvent(this, "UI_PREP_INTENT pkg=${prep.`package` ?: prep.component?.packageName}")
+                startActivityForResult(prep, REQ_VPN_CONSENT)
+            } else {
+                GuardVpnService.reportUiEvent(this, "UI_PREP_NULL (already prepared)")
+                GuardVpnService.start(this)
+            }
+        } catch (t: Throwable) {
+            GuardVpnService.reportUiEvent(
+                this,
+                "UI_PREP_ERR ${t.javaClass.simpleName}: ${t.message}",
+                "VPN prepare failed: ${t.javaClass.simpleName}: ${t.message}"
+            )
+        }
+    }
+
+    private fun startShieldWithPermissions() {
+        GuardVpnService.reportUiEvent(this, "UI_TAP_ENABLE sdk=${Build.VERSION.SDK_INT}")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            try {
+                GuardVpnService.reportUiEvent(this, "UI_NOTIF_PROMPT")
+                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_POST_NOTIF)
+            } catch (t: Throwable) {
+                GuardVpnService.reportUiEvent(this, "UI_NOTIF_ERR ${t.javaClass.simpleName}")
+                launchVpnConsentOrStart()
+            }
+        } else {
+            launchVpnConsentOrStart()
+        }
+    }
+
+    companion object {
+        const val REQ_VPN_CONSENT = 1001
+        const val REQ_POST_NOTIF = 1002
+        const val REQ_LOCATION = 1003
+        const val REQ_BLE = 1004
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -200,69 +289,6 @@ class MainActivity : FragmentActivity() {
                 val routerReport by viewModel.routerReport.collectAsStateWithLifecycle()
                 val wolMessage by viewModel.wolMessage.collectAsStateWithLifecycle()
 
-                val vpnConsentLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-                    if (result.resultCode == RESULT_OK) {
-                        GuardVpnService.reportUiEvent(this, "UI_CONSENT_OK")
-                        GuardVpnService.start(this)
-                    } else {
-                        GuardVpnService.reportUiEvent(
-                            this,
-                            "UI_CONSENT_CANCEL code=${result.resultCode}",
-                            "VPN permission cancelled or blocked (code ${result.resultCode}). Check Settings → VPN for another active/Always-on VPN or screen overlay."
-                        )
-                    }
-                }
-
-                fun launchVpnSafely() {
-                    try {
-                        val prep = VpnService.prepare(this)
-                        if (prep != null) {
-                            GuardVpnService.reportUiEvent(this, "UI_PREP_INTENT pkg=${prep.`package` ?: prep.component?.packageName}")
-                            vpnConsentLauncher.launch(prep)
-                        } else {
-                            GuardVpnService.reportUiEvent(this, "UI_PREP_NULL (already prepared)")
-                            GuardVpnService.start(this)
-                        }
-                    } catch (t: Throwable) {
-                        GuardVpnService.reportUiEvent(
-                            this,
-                            "UI_PREP_ERR ${t.javaClass.simpleName}: ${t.message}",
-                            "VPN prepare failed: ${t.javaClass.simpleName}: ${t.message}"
-                        )
-                    }
-                }
-
-                val notifPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-                    GuardVpnService.reportUiEvent(this, "UI_NOTIF_RESULT granted=$granted")
-                    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                        launchVpnSafely()
-                    }, 120L)
-                }
-                val locationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-                    viewModel.runWifiAudit(triggerScan = true)
-                    viewModel.refreshCellular()
-                }
-                val blePermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-                    viewModel.scanBleTrackers()
-                }
-
-                fun startShieldWithPermissions() {
-                    GuardVpnService.reportUiEvent(this, "UI_TAP_ENABLE sdk=${Build.VERSION.SDK_INT}")
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                        ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                    ) {
-                        try {
-                            GuardVpnService.reportUiEvent(this, "UI_NOTIF_PROMPT")
-                            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        } catch (t: Throwable) {
-                            GuardVpnService.reportUiEvent(this, "UI_NOTIF_ERR ${t.javaClass.simpleName}")
-                            launchVpnSafely()
-                        }
-                    } else {
-                        launchVpnSafely()
-                    }
-                }
-
                 fun switchModeAndStart(mode: VpnMode) {
                     viewModel.setVpnMode(mode)
                     if (!vpnStatus.running) startShieldWithPermissions()
@@ -330,7 +356,7 @@ class MainActivity : FragmentActivity() {
                             } else {
                                 arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
                             }
-                            blePermLauncher.launch(perms)
+                            ActivityCompat.requestPermissions(this@MainActivity, perms, REQ_BLE)
                         },
                         onScanPhishing = { viewModel.scanPhishing(it) },
                         onSendWol = { viewModel.sendWol(it) },
@@ -413,7 +439,7 @@ class MainActivity : FragmentActivity() {
                                             add(Manifest.permission.NEARBY_WIFI_DEVICES)
                                         }
                                     }.toTypedArray()
-                                    locationLauncher.launch(perms)
+                                    ActivityCompat.requestPermissions(this@MainActivity, perms, REQ_LOCATION)
                                 }
                             )
 
